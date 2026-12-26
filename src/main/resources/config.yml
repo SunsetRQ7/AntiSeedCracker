@@ -1,25 +1,40 @@
+config_version: 5
+stealth_mode: true
+
+command_protection:
+  # Local server console already has access to level.dat, so keep false unless you want console /seed blocked too.
+  block_console_seed: false
+  block_rcon_seed: true
+
 seed_obfuscation:
   intercept_login: true
   intercept_respawn: true
+  # Keep false so the spoofed hashedSeed stays stable across respawns instead of revealing spoofing.
+  rotate_on_respawn: false
 
-seed_rotation:
+enchantment_rng:
   enabled: true
-  interval_seconds: 60
-  log_rotation: false
+  mask_window_property: true
+
+loot_rng:
+  enabled: true
+
+config_auditor:
+  enabled: true
+  run_on_startup: true
 
 structure_protection:
-
   end_spikes:
-    enabled: true
+    enabled: false
     worlds:
       - world_the_end
-    modify_world: true
+    modify_world: false
 
   end_cities:
-    enabled: true
+    enabled: false
     worlds:
       - world_the_end
-    modify_world: true
+    modify_world: false
 
   spoof_locate_command:
     enabled: true
@@ -35,36 +50,48 @@ slime_chunk_obfuscation:
 structure_recon_monitor:
   enabled: true
   threshold: 6
+  min_distinct_types: 2
   window_seconds: 900
+  alert_cooldown_seconds: 300
+  teleport_grace_seconds: 5
+  ignore_creative_and_spectator: true
   tracked_structures: []
 
 eye_of_ender_protection:
-  enabled: true
+  enabled: false
   worlds:
     - world
   fake_stronghold_min_distance: 800
   fake_stronghold_max_distance: 4000
 
+treasure_map_protection:
+  # Opt-in: scrambling buried treasure and cartographer explorer maps breaks normal vanilla map hunting.
+  enabled: false
+  scrub_item_components: true
+  scrub_merchant_offers: true
+  scrub_entity_metadata: true
+
 update_checker:
   enabled: true
-  modrinth_id: "YOUR_MODRINTH_PROJECT_ID"
+  modrinth_id: "gQUW81Bf"
 
 database:
   enabled: true
   log_events: true
   max_event_age_days: 30
 
-treasure_map_protection:
-  enabled: true
-
 messages:
-  seed_blocked_player: "&c[AntiSeedCracker] Access to world seed information is restricted."
-  seed_blocked_console: "&c[AntiSeedCracker] Seed access is restricted. The real seed is never exposed."
+  # Used only when stealth_mode is false.
+  seed_blocked_player: "&cUnknown or incomplete command, see below for error"
+  seed_blocked_console: "&c[AntiSeedCracker] Seed access is restricted."
 
 extra_blocked_commands:
   - "seedcracker"
   - "seedfind"
   - "worldseedinfo"
+  - "mv info"
+  - "mvinfo"
+  - "mvi"
 
 command_probing_monitor:
   enabled: true

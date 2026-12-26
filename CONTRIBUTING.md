@@ -1,37 +1,20 @@
-# Contributing to AntiSeedCracker
+# Contributing
 
-## Reporting bugs
+Bug reports and pull requests are welcome at https://github.com/SunsetRQ7/AntiSeedCracker.
 
-Use the **Bug Report** issue template. Include your server software, version, Java version, full config.yml, and the complete startup log section — not just one line.
+## Setup
 
-## Suggesting features
+- JDK 25
+- Maven 3.9+
 
-Use the **Feature Request** template. Describe the specific bypass vector or seed-leaking attack you want to address, not just the general idea.
+```bash
+mvn test
+mvn clean package
+```
 
-## Questions
+## Guidelines
 
-Post in [Discussions](../../discussions) rather than opening an issue. Issues are for confirmed bugs and accepted feature work.
-
-## Pull requests
-
-1. Fork the repository and create a branch: `git checkout -b feat/my-change`
-2. Build and verify locally:
-   ```sh
-   # Requires JDK 25
-   mvn clean package
-   ```
-3. Ensure zero compilation warnings (`-Xlint:deprecation` passes clean)
-4. Keep the same code style as the existing sources:
-   - No comments in source files
-   - No unused imports
-   - Thread safety: async tasks go through `FoliaSchedulerUtil`; any block mutations run on the chunk's region thread
-   - All world-modifying operations must be idempotent and guarded by a Persistent Data Container marker
-5. Open a PR against `main` with a clear description of what bypass vector is addressed or what bug is fixed
-
-## Versioning
-
-| Change | Version bump |
-|---|---|
-| New protection layer | Minor: 3.x.0 |
-| Bug fix | Patch: 3.1.x |
-| Breaking config change | Major: x.0.0 |
+- Keep packet listeners non-blocking and lock-free. Never call synchronous Bukkit world/chunk methods from Netty threads.
+- Keep Folia compatibility intact: use `FoliaSchedulerUtil` instead of `BukkitScheduler`.
+- Any new feature that alters vanilla Survival gameplay should default to `false` in `config.yml`.
+- Add unit tests for pure logic changes under `src/test/java`.

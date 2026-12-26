@@ -1,6 +1,7 @@
 package me.sunsetrqsv.antiseedcracker.listeners;
 
 import me.sunsetrqsv.antiseedcracker.AntiSeedCrackerPlugin;
+import me.sunsetrqsv.antiseedcracker.database.DatabaseManager;
 import me.sunsetrqsv.antiseedcracker.util.CommandUtil;
 import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.format.NamedTextColor;
@@ -14,12 +15,17 @@ import org.bukkit.event.player.PlayerJoinEvent;
 import org.bukkit.event.player.PlayerQuitEvent;
 import org.bukkit.event.world.WorldUnloadEvent;
 
+import java.util.Locale;
 import java.util.regex.Pattern;
 
 public final class PlayerSessionListener implements Listener {
 
-    private static final Pattern LOCATE_PATTERN =
-            Pattern.compile("^/?(?:minecraft:)?locate(?:\\s+(\\w+))?(?:\\s+([\\w:]+))?\\s*$",
+    /**
+     * Matches /locate, /locatebiome, /minecraft:locate, and all modern subcommands
+     * (structure, biome, poi) including tag syntax (#minecraft:village) and namespaced IDs.
+     */
+    static final Pattern LOCATE_PATTERN =
+            Pattern.compile("^/?(?:minecraft:)?locate(?:biome)?(?:\\s+(?:structure|biome|poi))?(?:\\s+[#\\w:/.-]+)?\\s*$",
                     Pattern.CASE_INSENSITIVE);
 
     private final AntiSeedCrackerPlugin plugin;
@@ -46,20 +52,19 @@ public final class PlayerSessionListener implements Listener {
 
     @EventHandler(priority = EventPriority.MONITOR)
     public void onWorldUnload(WorldUnloadEvent event) {
-        plugin.getSeedIntegrityMonitor().forgetWorld(event.getWorld().getUID());
+        var uid = event.getWorld().getUID();
+        plugin.getSeedIntegrityMonitor().forgetWorld(uid);
         if (plugin.getStructureReconMonitor() != null) {
-            plugin.getStructureReconMonitor().forgetWorld(event.getWorld().getUID());
+            plugin.getStructureReconMonitor().forgetWorld(uid);
+        }
+        if (plugin.getEndSpikeProtector() != null) {
+            plugin.getEndSpikeProtector().forgetWorld(uid);
         }
     }
 
     public void initPlayer(Player player) {
-        plugin.getSeedManager().assignSeed(player);
+        plugin.getSeedManager().getOrCreateFakeSeed(player.getUniqueId());
 
-        // Only assign on first sight of this player. initPlayer() also re-runs for every
-        // already-online player on /asc reload (and /asc toggle, which reloads internally) -
-        // unconditionally reassigning here would silently move an online player's fake
-        // stronghold on every unrelated config change, defeating the very answer-consistency
-        // /locate and Eye of Ender redirection depend on to not tip off a suspicious player.
         if (!plugin.getSeedManager().hasFakeStronghold(player.getUniqueId())) {
             plugin.getSeedManager().assignFakeStronghold(
                     player,
@@ -73,24 +78,26 @@ public final class PlayerSessionListener implements Listener {
     public void onPlayerCommand(PlayerCommandPreprocessEvent event) {
         if (!plugin.getPluginConfig().isSpoofLocateEnabled()) return;
 
-        String raw          = event.getMessage().trim();
-        String normalized   = CommandUtil.normalizeRoot(raw);
+        Player player = event.getPlayer();
+        if (player.hasPermission("antiseedcracker.bypass.locate")) return;
+
+        String raw = event.getMessage().trim();
+        String normalized = CommandUtil.normalizeRoot(raw);
         String locateCommand = resolveLocateCommand(normalized);
         if (locateCommand == null) return;
 
-        Player player       = event.getPlayer();
         if (!player.hasPermission("minecraft.command.locate")) return;
 
         event.setCancelled(true);
 
         String structureArg = extractStructureArg(locateCommand);
-        int[]  fakeCoords   = buildFakeLocateCoords(player, structureArg);
-        int    fakeX        = fakeCoords[0];
-        int    fakeZ        = fakeCoords[1];
+        int[] fakeCoords = buildFakeLocateCoords(player, structureArg);
+        int fakeX = fakeCoords[0];
+        int fakeZ = fakeCoords[1];
 
-        double dx   = fakeX - player.getLocation().getX();
-        double dz   = fakeZ - player.getLocation().getZ();
-        int    dist = (int) Math.sqrt(dx * dx + dz * dz);
+        double dx = fakeX - player.getLocation().getX();
+        double dz = fakeZ - player.getLocation().getZ();
+        int dist = (int) Math.sqrt(dx * dx + dz * dz);
 
         String displayName = formatStructureName(structureArg);
         player.sendMessage(
@@ -99,44 +106,52 @@ public final class PlayerSessionListener implements Listener {
                         .append(Component.text(" (approximately ", NamedTextColor.WHITE))
                         .append(Component.text(String.valueOf(dist), NamedTextColor.GREEN))
                         .append(Component.text(" blocks away)", NamedTextColor.WHITE)));
+
+        DatabaseManager db = plugin.getDatabaseManager();
+        if (db != null && plugin.getPluginConfig().isDatabaseLogEvents()) {
+            db.logEvent(DatabaseManager.EventType.LOCATE_SPOOFED,
+                    player.getUniqueId().toString(),
+                    player.getName(),
+                    player.getWorld().getName(),
+                    "Spoofed " + structureArg + " -> [" + fakeX + ", " + fakeZ + "]");
+        }
     }
 
-    /**
-     * Returns the normalized {@code locate ...} command to spoof, checking both the
-     * literal command and — since vanilla's {@code /execute} re-dispatches its trailing
-     * command without re-firing this event — any {@code /execute ... run locate ...}
-     * wrapping. Returns {@code null} if this isn't a locate command at all.
-     */
-    private String resolveLocateCommand(String normalized) {
+    static String resolveLocateCommand(String normalized) {
         if (LOCATE_PATTERN.matcher("/" + normalized).matches()) {
             return normalized;
         }
         if (CommandUtil.startsWithWord(normalized, "execute")) {
             String effective = CommandUtil.resolveExecuteTarget(normalized);
-            if (effective != null && LOCATE_PATTERN.matcher("/" + effective).matches()) {
+            if (effective != null
+                    && !CommandUtil.DEPTH_EXCEEDED_SENTINEL.equals(effective)
+                    && LOCATE_PATTERN.matcher("/" + effective).matches()) {
                 return effective;
             }
         }
         return null;
     }
 
-    private String extractStructureArg(String command) {
+    static String extractStructureArg(String command) {
         String[] tokens = command.replaceFirst("^/", "").split("\\s+");
         int startIdx = 1;
         if (tokens.length > startIdx) {
-            String t1 = tokens[startIdx].toLowerCase();
-            if (t1.equals("structure") || t1.equals("biome")) startIdx = 2;
+            String t1 = tokens[startIdx].toLowerCase(Locale.ROOT);
+            if (t1.equals("structure") || t1.equals("biome") || t1.equals("poi")) {
+                startIdx = 2;
+            }
         }
-        if (tokens.length > startIdx) return tokens[startIdx].toLowerCase();
+        if (tokens.length > startIdx) return tokens[startIdx].toLowerCase(Locale.ROOT);
         return "minecraft:stronghold";
     }
 
     private int[] buildFakeLocateCoords(Player player, String structureArg) {
-        String key = structureArg.contains(":")
-                ? structureArg.substring(structureArg.indexOf(':') + 1)
-                : structureArg;
+        String key = structureArg.replace("#", "");
+        if (key.contains(":")) {
+            key = key.substring(key.indexOf(':') + 1);
+        }
 
-        if (key.equals("stronghold")) {
+        if (key.equals("stronghold") || key.equals("eye_of_ender_located")) {
             int[] fakeStronghold = plugin.getSeedManager().getFakeStronghold(player.getUniqueId());
             if (fakeStronghold != null) return fakeStronghold;
         }
@@ -146,15 +161,16 @@ public final class PlayerSessionListener implements Listener {
                 .getOrAssignFakeStructureLocation(player, key, minOffset, maxOffset);
     }
 
-    private String formatStructureName(String id) {
-        String   name  = id.contains(":") ? id.substring(id.indexOf(':') + 1) : id;
-        String[] parts = name.split("_");
+    private static String formatStructureName(String id) {
+        String clean = id.replace("#", "");
+        String name = clean.contains(":") ? clean.substring(clean.indexOf(':') + 1) : clean;
+        String[] parts = name.split("[_/-]");
         StringBuilder sb = new StringBuilder();
         for (String part : parts) {
             if (!part.isEmpty()) {
-                if (sb.length() > 0) sb.append(' ');
+                if (!sb.isEmpty()) sb.append(' ');
                 sb.append(Character.toUpperCase(part.charAt(0)));
-                sb.append(part.substring(1).toLowerCase());
+                sb.append(part.substring(1).toLowerCase(Locale.ROOT));
             }
         }
         return sb.toString();

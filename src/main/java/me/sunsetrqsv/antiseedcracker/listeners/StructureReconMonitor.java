@@ -3,19 +3,25 @@ package me.sunsetrqsv.antiseedcracker.listeners;
 import me.sunsetrqsv.antiseedcracker.AntiSeedCrackerPlugin;
 import me.sunsetrqsv.antiseedcracker.database.DatabaseManager;
 import org.bukkit.Chunk;
+import org.bukkit.GameMode;
 import org.bukkit.NamespacedKey;
 import org.bukkit.Registry;
+import org.bukkit.World;
 import org.bukkit.entity.Player;
 import org.bukkit.event.EventHandler;
 import org.bukkit.event.EventPriority;
 import org.bukkit.event.HandlerList;
 import org.bukkit.event.Listener;
 import org.bukkit.event.player.PlayerMoveEvent;
+import org.bukkit.event.player.PlayerTeleportEvent;
+import org.bukkit.event.player.PlayerTeleportEvent.TeleportCause;
 import org.bukkit.event.world.ChunkUnloadEvent;
 import org.bukkit.generator.structure.GeneratedStructure;
 import org.bukkit.generator.structure.Structure;
+import org.bukkit.util.BoundingBox;
 
 import java.util.ArrayDeque;
+import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Deque;
 import java.util.HashSet;
@@ -28,12 +34,20 @@ import java.util.concurrent.ConcurrentHashMap;
 
 public final class StructureReconMonitor implements Listener {
 
+    private static final int MAX_VISITED_PER_PLAYER      = 512;
+    private static final int MAX_CACHED_CHUNKS_PER_WORLD = 16_384;
+
+    private record StructureId(UUID worldUid, String structureKey, int minX, int minZ) {}
+    private record TimedVisit(long timestampMs, String structureKey) {}
+
     private final AntiSeedCrackerPlugin plugin;
     private final Set<Structure> trackedStructures;
 
-    private final Map<UUID, Set<Long>>          visitedChunks       = new ConcurrentHashMap<>();
-    private final Map<UUID, Deque<Long>>        visitTimestamps     = new ConcurrentHashMap<>();
-    private final Map<UUID, Map<Long, Boolean>> chunkQualifiesCache = new ConcurrentHashMap<>();
+    private final Map<UUID, Set<StructureId>>             visitedStructures = new ConcurrentHashMap<>();
+    private final Map<UUID, Deque<TimedVisit>>            visitHistory      = new ConcurrentHashMap<>();
+    private final Map<UUID, Long>                         lastAlertMs       = new ConcurrentHashMap<>();
+    private final Map<UUID, Long>                         teleportGraceEnd  = new ConcurrentHashMap<>();
+    private final Map<UUID, Map<Long, List<StructureId>>> chunkCache        = new ConcurrentHashMap<>();
 
     public StructureReconMonitor(AntiSeedCrackerPlugin plugin) {
         this.plugin = plugin;
@@ -49,8 +63,7 @@ public final class StructureReconMonitor implements Listener {
             if (key.contains(":")) key = key.substring(key.indexOf(':') + 1);
             Structure structure = Registry.STRUCTURE.get(NamespacedKey.minecraft(key));
             if (structure == null) {
-                plugin.getLogger().warning("[AntiSeedCracker] structure_recon_monitor: unknown "
-                        + "structure '" + name + "' in tracked_structures, ignoring.");
+                plugin.getLogger().warning("[AntiSeedCracker] Unknown tracked structure '" + name + "', skipping.");
                 continue;
             }
             set.add(structure);
@@ -59,8 +72,25 @@ public final class StructureReconMonitor implements Listener {
     }
 
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
+    public void onTeleport(PlayerTeleportEvent event) {
+        int graceSec = plugin.getPluginConfig().getStructureReconTeleportGraceSeconds();
+        if (graceSec <= 0) return;
+
+        TeleportCause cause = event.getCause();
+        if (cause == TeleportCause.NETHER_PORTAL
+                || cause == TeleportCause.END_PORTAL
+                || cause == TeleportCause.END_GATEWAY
+                || cause == TeleportCause.COMMAND
+                || cause == TeleportCause.PLUGIN) {
+            teleportGraceEnd.put(event.getPlayer().getUniqueId(),
+                    System.currentTimeMillis() + (graceSec * 1000L));
+        }
+    }
+
+    @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
     public void onMove(PlayerMoveEvent event) {
-        if (!plugin.getPluginConfig().isStructureReconMonitorEnabled()) return;
+        var cfg = plugin.getPluginConfig();
+        if (!cfg.isStructureReconMonitorEnabled()) return;
 
         int fromChunkX = event.getFrom().getBlockX() >> 4;
         int fromChunkZ = event.getFrom().getBlockZ() >> 4;
@@ -68,13 +98,27 @@ public final class StructureReconMonitor implements Listener {
         int toChunkZ   = event.getTo().getBlockZ() >> 4;
         if (fromChunkX == toChunkX && fromChunkZ == toChunkZ) return;
 
-        UUID worldUid = event.getTo().getWorld().getUID();
+        Player player = event.getPlayer();
+        if (player.hasPermission("antiseedcracker.bypass.recon")) return;
+        if (cfg.isStructureReconIgnoreCreativeAndSpectator()) {
+            GameMode gm = player.getGameMode();
+            if (gm == GameMode.CREATIVE || gm == GameMode.SPECTATOR) return;
+        }
+
+        UUID uuid = player.getUniqueId();
+        Long graceUntil = teleportGraceEnd.get(uuid);
+        if (graceUntil != null && System.currentTimeMillis() < graceUntil) return;
+
+        World toWorld = event.getTo().getWorld();
+        if (toWorld == null) return;
+        UUID worldUid = toWorld.getUID();
         long chunkKey = packChunkKey(toChunkX, toChunkZ);
 
-        Map<Long, Boolean> worldCache = chunkQualifiesCache.computeIfAbsent(
+        Map<Long, List<StructureId>> worldCache = chunkCache.computeIfAbsent(
                 worldUid, k -> new ConcurrentHashMap<>());
-        Boolean qualifies = worldCache.get(chunkKey);
-        if (qualifies == null) {
+        List<StructureId> found = worldCache.get(chunkKey);
+        if (found == null) {
+            if (!toWorld.isChunkLoaded(toChunkX, toChunkZ)) return;
             Chunk chunk = event.getTo().getChunk();
             Collection<GeneratedStructure> structures;
             try {
@@ -82,50 +126,82 @@ public final class StructureReconMonitor implements Listener {
             } catch (Exception e) {
                 return;
             }
-            qualifies = false;
+            List<StructureId> matches = new ArrayList<>();
             for (GeneratedStructure s : structures) {
                 if (trackedStructures.contains(s.getStructure())) {
-                    qualifies = true;
-                    break;
+                    BoundingBox bb = s.getBoundingBox();
+                    NamespacedKey regKey = Registry.STRUCTURE.getKey(s.getStructure());
+                    String key = regKey != null ? regKey.getKey() : s.getStructure().toString();
+                    matches.add(new StructureId(
+                            worldUid, key,
+                            (int) Math.floor(bb.getMinX()),
+                            (int) Math.floor(bb.getMinZ())));
                 }
             }
-            worldCache.put(chunkKey, qualifies);
+            found = matches.isEmpty() ? List.of() : List.copyOf(matches);
+            if (worldCache.size() >= MAX_CACHED_CHUNKS_PER_WORLD) {
+                worldCache.clear();
+            }
+            worldCache.put(chunkKey, found);
         }
-        if (!qualifies) return;
+        if (found.isEmpty()) return;
 
-        Player player = event.getPlayer();
-        UUID uuid = player.getUniqueId();
+        Set<StructureId> visited = visitedStructures.computeIfAbsent(
+                uuid, k -> ConcurrentHashMap.newKeySet());
+        if (visited.size() >= MAX_VISITED_PER_PLAYER) {
+            visited.clear();
+        }
 
-        Set<Long> visited = visitedChunks.computeIfAbsent(uuid, k -> ConcurrentHashMap.newKeySet());
-        if (!visited.add(chunkKey)) return;
-
-        int  windowSeconds = plugin.getPluginConfig().getStructureReconWindowSeconds();
-        int  threshold     = plugin.getPluginConfig().getStructureReconThreshold();
-        long now           = System.currentTimeMillis();
-        long windowStart   = now - (windowSeconds * 1000L);
-
-        Deque<Long> timestamps = visitTimestamps.computeIfAbsent(uuid, k -> new ArrayDeque<>());
-        synchronized (timestamps) {
-            timestamps.addLast(now);
-            while (!timestamps.isEmpty() && timestamps.peekFirst() < windowStart) {
-                timestamps.pollFirst();
+        List<String> newlyVisitedTypes = new ArrayList<>();
+        for (StructureId id : found) {
+            if (visited.add(id)) {
+                newlyVisitedTypes.add(id.structureKey());
             }
-            if (timestamps.size() >= threshold) {
-                timestamps.clear();
-                flagPlayer(player);
+        }
+        if (newlyVisitedTypes.isEmpty()) return;
+
+        int  windowSeconds    = cfg.getStructureReconWindowSeconds();
+        int  threshold        = cfg.getStructureReconThreshold();
+        int  minDistinctTypes = cfg.getStructureReconMinDistinctTypes();
+        long cooldownMs       = cfg.getStructureReconAlertCooldownSeconds() * 1000L;
+        long now              = System.currentTimeMillis();
+        long windowStart      = now - (windowSeconds * 1000L);
+
+        Deque<TimedVisit> history = visitHistory.computeIfAbsent(uuid, k -> new ArrayDeque<>());
+        boolean flagged = false;
+        int distinctTypeCount = 0;
+
+        synchronized (history) {
+            for (String typeKey : newlyVisitedTypes) {
+                history.addLast(new TimedVisit(now, typeKey));
             }
+            while (!history.isEmpty() && history.peekFirst().timestampMs() < windowStart) {
+                history.pollFirst();
+            }
+            if (history.size() >= threshold) {
+                Set<String> typesInWindow = new HashSet<>();
+                for (TimedVisit v : history) {
+                    typesInWindow.add(v.structureKey());
+                }
+                distinctTypeCount = typesInWindow.size();
+                if (distinctTypeCount >= minDistinctTypes) {
+                    Long prevAlert = lastAlertMs.get(uuid);
+                    if (prevAlert == null || (now - prevAlert) >= cooldownMs) {
+                        lastAlertMs.put(uuid, now);
+                        history.clear();
+                        flagged = true;
+                    }
+                }
+            }
+        }
+        if (flagged) {
+            flagPlayer(player, threshold, distinctTypeCount, windowSeconds);
         }
     }
 
-    /**
-     * Evicts the chunk-qualifies cache entry when its chunk unloads. Without this the
-     * cache — one boolean per chunk any player has ever passed through — grows without
-     * bound for the entire server uptime; tying it to chunk lifetime instead bounds it
-     * to "currently loaded chunks," which is what actually matters for lookup cost.
-     */
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
     public void onChunkUnload(ChunkUnloadEvent event) {
-        Map<Long, Boolean> worldCache = chunkQualifiesCache.get(event.getWorld().getUID());
+        Map<Long, List<StructureId>> worldCache = chunkCache.get(event.getWorld().getUID());
         if (worldCache == null) return;
         worldCache.remove(packChunkKey(event.getChunk().getX(), event.getChunk().getZ()));
     }
@@ -134,29 +210,30 @@ public final class StructureReconMonitor implements Listener {
         return (((long) chunkX) << 32) ^ (chunkZ & 0xFFFFFFFFL);
     }
 
-    private void flagPlayer(Player player) {
-        plugin.getLogger().warning("[AntiSeedCracker] Structure reconnaissance pattern detected for "
-                + player.getName() + " - visited multiple seed-relevant structures in a short "
-                + "window. This does not block the player (per design); review manually if "
-                + "seed-cracking tool use is suspected.");
+    private void flagPlayer(Player player, int threshold, int distinctTypes, int windowSeconds) {
+        String summary = player.getName() + " visited " + threshold + "+ structures across "
+                + distinctTypes + " distinct types within " + windowSeconds + "s";
+        plugin.getLogger().warning("[AntiSeedCracker] Structure recon alert: " + summary
+                + " (alert-only; no automatic action taken).");
+
+        plugin.broadcastAlert("Structure recon: " + summary);
 
         DatabaseManager db = plugin.getDatabaseManager();
         if (db != null && plugin.getPluginConfig().isDatabaseLogEvents()) {
             db.logEvent(DatabaseManager.EventType.STRUCTURE_RECON_FLAGGED,
-                    player.getUniqueId().toString(),
-                    player.getName(),
-                    player.getWorld().getName(),
-                    "Rapid multi-structure visitation pattern");
+                    player.getUniqueId().toString(), player.getName(), player.getWorld().getName(), summary);
         }
     }
 
     public void removePlayer(UUID uuid) {
-        visitedChunks.remove(uuid);
-        visitTimestamps.remove(uuid);
+        visitedStructures.remove(uuid);
+        visitHistory.remove(uuid);
+        lastAlertMs.remove(uuid);
+        teleportGraceEnd.remove(uuid);
     }
 
     public void forgetWorld(UUID worldUid) {
-        chunkQualifiesCache.remove(worldUid);
+        chunkCache.remove(worldUid);
     }
 
     public void unregister() {

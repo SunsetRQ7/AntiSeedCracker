@@ -1,12 +1,24 @@
 package me.sunsetrqsv.antiseedcracker.database;
 
-import java.io.*;
+import java.io.BufferedReader;
+import java.io.BufferedWriter;
+import java.io.File;
+import java.io.IOException;
 import java.nio.charset.StandardCharsets;
-import java.nio.file.*;
+import java.nio.file.DirectoryStream;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
 import java.time.LocalDate;
 import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
-import java.util.*;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.Comparator;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.logging.Logger;
 import java.util.stream.Collectors;
@@ -15,13 +27,15 @@ public final class DatabaseManager {
 
     private static final DateTimeFormatter DATE_FMT  = DateTimeFormatter.ISO_LOCAL_DATE;
     private static final String            SEP       = "\t";
-    private static final int               QUEUE_CAP = 2_000;
+    private static final int               QUEUE_CAP = 4_000;
+
+    public record AuditRecord(long timestampMs, String eventType, String playerName,
+                              String worldName, String detail) {}
 
     private final Path   logDir;
     private final Logger log;
 
-    private final LinkedBlockingQueue<Runnable> writeQueue =
-            new LinkedBlockingQueue<>(QUEUE_CAP);
+    private final LinkedBlockingQueue<Runnable> writeQueue = new LinkedBlockingQueue<>(QUEUE_CAP);
 
     private Thread           writerThread;
     private volatile boolean running = false;
@@ -57,7 +71,8 @@ public final class DatabaseManager {
                          String playerName,
                          String worldName,
                          String detail) {
-        final long   ts   = System.currentTimeMillis();
+        if (!running) return;
+        final long ts = System.currentTimeMillis();
         final String date = LocalDate.now(ZoneOffset.UTC).format(DATE_FMT);
         boolean offered = writeQueue.offer(
                 () -> doAppend(type, playerUuid, playerName, worldName, detail, ts, date));
@@ -68,11 +83,9 @@ public final class DatabaseManager {
 
     public Map<String, Long> getStats() {
         Map<String, Long> counts = new HashMap<>();
-        try (DirectoryStream<Path> ds =
-                     Files.newDirectoryStream(logDir, "events-*.log")) {
+        try (DirectoryStream<Path> ds = Files.newDirectoryStream(logDir, "events-*.log")) {
             for (Path file : ds) {
-                try (BufferedReader br =
-                             Files.newBufferedReader(file, StandardCharsets.UTF_8)) {
+                try (BufferedReader br = Files.newBufferedReader(file, StandardCharsets.UTF_8)) {
                     String line;
                     while ((line = br.readLine()) != null) {
                         if (line.isBlank()) continue;
@@ -94,11 +107,46 @@ public final class DatabaseManager {
                         (a, b) -> a, LinkedHashMap::new));
     }
 
+    /** Returns up to {@code limit} most recent audit records across daily TSV log files, newest first. */
+    public List<AuditRecord> getRecentEvents(int limit) {
+        int capped = Math.max(1, Math.min(limit, 50));
+        List<Path> files = new ArrayList<>();
+        try (DirectoryStream<Path> ds = Files.newDirectoryStream(logDir, "events-*.log")) {
+            for (Path p : ds) files.add(p);
+        } catch (IOException e) {
+            log.warning("[ASC-Log] Recent logs scan failed: " + e.getMessage());
+            return Collections.emptyList();
+        }
+        files.sort(Comparator.comparing(p -> p.getFileName().toString(), Comparator.reverseOrder()));
+
+        List<AuditRecord> result = new ArrayList<>(capped);
+        for (Path file : files) {
+            if (result.size() >= capped) break;
+            try {
+                List<String> lines = Files.readAllLines(file, StandardCharsets.UTF_8);
+                for (int i = lines.size() - 1; i >= 0 && result.size() < capped; i--) {
+                    String line = lines.get(i);
+                    if (line.isBlank()) continue;
+                    String[] cols = line.split(SEP, 6);
+                    if (cols.length >= 6) {
+                        long ts;
+                        try {
+                            ts = Long.parseLong(cols[0]);
+                        } catch (NumberFormatException ignored) {
+                            ts = 0L;
+                        }
+                        result.add(new AuditRecord(ts, cols[1], cols[3], cols[4], cols[5]));
+                    }
+                }
+            } catch (IOException ignored) { }
+        }
+        return result;
+    }
+
     public int pruneOldEvents(int maxAgeDays) {
         long cutoffMs = System.currentTimeMillis() - ((long) maxAgeDays * 86_400_000L);
-        int  removed  = 0;
-        try (DirectoryStream<Path> ds =
-                     Files.newDirectoryStream(logDir, "events-*.log")) {
+        int removed = 0;
+        try (DirectoryStream<Path> ds = Files.newDirectoryStream(logDir, "events-*.log")) {
             for (Path file : ds) {
                 try {
                     if (Files.getLastModifiedTime(file).toMillis() < cutoffMs) {
@@ -124,12 +172,18 @@ public final class DatabaseManager {
                     try {
                         Runnable task = writeQueue.take();
                         task.run();
+                        Runnable next;
+                        while ((next = writeQueue.poll()) != null) {
+                            next.run();
+                        }
+                        flushCurrentWriter();
                     } catch (InterruptedException e) {
                         Thread.currentThread().interrupt();
                         Runnable remaining;
                         while ((remaining = writeQueue.poll()) != null) {
                             remaining.run();
                         }
+                        flushCurrentWriter();
                         break;
                     }
                 }
@@ -142,13 +196,13 @@ public final class DatabaseManager {
     }
 
     private void doAppend(EventType type,
-                           String uuid, String name, String world, String detail,
-                           long ts, String date) {
-        String line = ts                  + SEP
-                + type.name()             + SEP
-                + sanitise(uuid)          + SEP
-                + sanitise(name)          + SEP
-                + sanitise(world)         + SEP
+                          String uuid, String name, String world, String detail,
+                          long ts, String date) {
+        String line = ts              + SEP
+                + type.name()         + SEP
+                + sanitise(uuid)      + SEP
+                + sanitise(name)      + SEP
+                + sanitise(world)     + SEP
                 + sanitise(detail);
         try {
             if (currentWriter == null || !date.equals(currentWriterDate)) {
@@ -160,10 +214,20 @@ public final class DatabaseManager {
             }
             currentWriter.write(line);
             currentWriter.newLine();
-            currentWriter.flush();
         } catch (IOException e) {
             log.warning("[ASC-Log] Write failed: " + e.getMessage());
             closeCurrentWriter();
+        }
+    }
+
+    private void flushCurrentWriter() {
+        if (currentWriter != null) {
+            try {
+                currentWriter.flush();
+            } catch (IOException e) {
+                log.warning("[ASC-Log] Flush failed: " + e.getMessage());
+                closeCurrentWriter();
+            }
         }
     }
 
@@ -190,6 +254,7 @@ public final class DatabaseManager {
         SEED_PACKET_SPOOFED,
         END_SPIKE_PROTECTED,
         END_CITY_PROTECTED,
+        ENCHANT_RNG_RANDOMIZED,
         STRUCTURE_RECON_FLAGGED,
         COMMAND_PROBING_FLAGGED
     }

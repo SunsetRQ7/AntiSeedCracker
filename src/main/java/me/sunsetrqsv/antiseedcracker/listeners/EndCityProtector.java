@@ -1,6 +1,7 @@
 package me.sunsetrqsv.antiseedcracker.listeners;
 
 import me.sunsetrqsv.antiseedcracker.AntiSeedCrackerPlugin;
+import me.sunsetrqsv.antiseedcracker.database.DatabaseManager;
 import me.sunsetrqsv.antiseedcracker.scheduler.FoliaSchedulerUtil;
 import org.bukkit.Chunk;
 import org.bukkit.Material;
@@ -38,7 +39,6 @@ public final class EndCityProtector implements Listener {
         if (!plugin.getPluginConfig().getEndCityWorlds().contains(worldName)) return;
 
         Chunk chunk = event.getChunk();
-
         PersistentDataContainer pdc = chunk.getPersistentDataContainer();
         if (pdc.has(modifiedKey, PersistentDataType.BYTE)) return;
 
@@ -46,29 +46,31 @@ public final class EndCityProtector implements Listener {
             if (!chunk.isLoaded()) return;
 
             try {
-                Collection<GeneratedStructure> structures =
-                        chunk.getStructures(Structure.END_CITY);
-
+                Collection<GeneratedStructure> structures = chunk.getStructures(Structure.END_CITY);
                 if (structures.isEmpty()) {
-                    // Nothing in this chunk ever needs checking again - structures don't
-                    // appear after generation, so this is permanently safe to skip.
                     chunk.getPersistentDataContainer()
                             .set(modifiedKey, PersistentDataType.BYTE, (byte) 1);
                     return;
                 }
 
                 if (plugin.getPluginConfig().isEndCitiesModifyWorld()) {
+                    int replaced = 0;
                     for (GeneratedStructure structure : structures) {
-                        replaceGlassInBounds(chunk, structure.getBoundingBox());
+                        replaced += replaceGlassInBounds(chunk, structure.getBoundingBox());
                     }
                     chunk.getPersistentDataContainer()
                             .set(modifiedKey, PersistentDataType.BYTE, (byte) 1);
-                }
-                // else: an End City is here but modify_world is off - leave unmarked so a
-                // future load re-checks this chunk in case modify_world gets enabled later.
-                // Marking it "done" here without having done anything would permanently
-                // skip this chunk even after the admin turns modify_world on.
 
+                    if (replaced > 0) {
+                        DatabaseManager db = plugin.getDatabaseManager();
+                        if (db != null && plugin.getPluginConfig().isDatabaseLogEvents()) {
+                            db.logEvent(DatabaseManager.EventType.END_CITY_PROTECTED,
+                                    "", "SYSTEM", worldName,
+                                    "Replaced " + replaced + " glass blocks at chunk ("
+                                            + chunk.getX() + "," + chunk.getZ() + ")");
+                        }
+                    }
+                }
             } catch (Exception e) {
                 plugin.getLogger().warning("[AntiSeedCracker] EndCityProtector scan error"
                         + " at chunk (" + chunk.getX() + "," + chunk.getZ() + "): " + e.getMessage());
@@ -76,27 +78,30 @@ public final class EndCityProtector implements Listener {
         });
     }
 
-    private void replaceGlassInBounds(Chunk chunk, BoundingBox bounds) {
+    private static int replaceGlassInBounds(Chunk chunk, BoundingBox bounds) {
         World world = chunk.getWorld();
-        int   minY  = Math.max(world.getMinHeight(), (int) Math.floor(bounds.getMinY()));
-        int   maxY  = Math.min(world.getMaxHeight(), (int) Math.ceil(bounds.getMaxY()));
-        int   baseX = chunk.getX() << 4;
-        int   baseZ = chunk.getZ() << 4;
-        int   minX  = Math.max(baseX,     (int) Math.floor(bounds.getMinX()));
-        int   maxX  = Math.min(baseX + 15, (int) Math.ceil(bounds.getMaxX()));
-        int   minZ  = Math.max(baseZ,     (int) Math.floor(bounds.getMinZ()));
-        int   maxZ  = Math.min(baseZ + 15, (int) Math.ceil(bounds.getMaxZ()));
+        int minY  = Math.max(world.getMinHeight(), (int) Math.floor(bounds.getMinY()));
+        int maxY  = Math.min(world.getMaxHeight() - 1, (int) Math.ceil(bounds.getMaxY()));
+        int baseX = chunk.getX() << 4;
+        int baseZ = chunk.getZ() << 4;
+        int minX  = Math.max(baseX,      (int) Math.floor(bounds.getMinX()));
+        int maxX  = Math.min(baseX + 15, (int) Math.ceil(bounds.getMaxX()));
+        int minZ  = Math.max(baseZ,      (int) Math.floor(bounds.getMinZ()));
+        int maxZ  = Math.min(baseZ + 15, (int) Math.ceil(bounds.getMaxZ()));
 
+        int count = 0;
         for (int x = minX; x <= maxX; x++) {
             for (int z = minZ; z <= maxZ; z++) {
                 for (int y = minY; y <= maxY; y++) {
                     Block block = world.getBlockAt(x, y, z);
                     if (block.getType() == Material.MAGENTA_STAINED_GLASS) {
                         block.setType(Material.PURPUR_BLOCK, false);
+                        count++;
                     }
                 }
             }
         }
+        return count;
     }
 
     public void unregister() {

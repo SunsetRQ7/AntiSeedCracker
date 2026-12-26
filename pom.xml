@@ -6,11 +6,11 @@
 
     <groupId>me.sunsetrqsv</groupId>
     <artifactId>AntiSeedCracker</artifactId>
-    <version>3.5.0.3</version>
+    <version>5.0.0</version>
     <packaging>jar</packaging>
 
     <name>AntiSeedCracker</name>
-    <description>Professional multi-layer world seed protection plugin for Paper, Purpur, and Folia 26.1.2+</description>
+    <description>Stealth, seed protection and worldgen auditor for Paper, Purpur, and Folia 26.1–26.4</description>
 
     <properties>
         <maven.compiler.release>25</maven.compiler.release>
@@ -26,45 +26,34 @@
             <id>codemc-repo</id>
             <url>https://repo.codemc.io/repository/maven-releases/</url>
         </repository>
-        <repository>
-            <id>spigotmc-repo</id>
-            <url>https://hub.spigotmc.org/nexus/content/repositories/snapshots/</url>
-        </repository>
     </repositories>
 
     <dependencies>
         <dependency>
             <groupId>dev.folia</groupId>
             <artifactId>folia-api</artifactId>
-            <version>26.2.build.6-beta</version>
+            <version>26.3.build.31-stable</version>
             <scope>provided</scope>
         </dependency>
 
         <dependency>
             <groupId>com.github.retrooper</groupId>
             <artifactId>packetevents-spigot</artifactId>
-            <version>2.14.0</version>
+            <version>2.15.1</version>
             <scope>compile</scope>
         </dependency>
 
         <dependency>
             <groupId>com.google.guava</groupId>
             <artifactId>guava</artifactId>
-            <version>33.3.1-jre</version>
+            <version>33.6.0-jre</version>
             <scope>provided</scope>
         </dependency>
 
         <dependency>
             <groupId>com.google.code.gson</groupId>
             <artifactId>gson</artifactId>
-            <version>2.10.1</version>
-            <scope>provided</scope>
-        </dependency>
-
-        <dependency>
-            <groupId>net.md-5</groupId>
-            <artifactId>bungeecord-chat</artifactId>
-            <version>1.20-R0.2</version>
+            <version>2.14.0</version>
             <scope>provided</scope>
         </dependency>
 
@@ -74,6 +63,13 @@
             <version>3.2.1</version>
             <scope>compile</scope>
         </dependency>
+
+        <dependency>
+            <groupId>org.junit.jupiter</groupId>
+            <artifactId>junit-jupiter</artifactId>
+            <version>5.14.5</version>
+            <scope>test</scope>
+        </dependency>
     </dependencies>
 
     <build>
@@ -82,7 +78,7 @@
             <plugin>
                 <groupId>org.apache.maven.plugins</groupId>
                 <artifactId>maven-compiler-plugin</artifactId>
-                <version>3.13.0</version>
+                <version>3.16.0</version>
                 <configuration>
                     <release>25</release>
                     <debug>false</debug>
@@ -91,11 +87,17 @@
 
             <plugin>
                 <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-surefire-plugin</artifactId>
+                <version>3.6.1</version>
+            </plugin>
+
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
                 <artifactId>maven-shade-plugin</artifactId>
                 <version>3.6.2</version>
                 <configuration>
                     <createDependencyReducedPom>false</createDependencyReducedPom>
-                    <minimizeJar>false</minimizeJar>
+                    <minimizeJar>false</minimizeJar><artifactSet><excludes><exclude>io.netty:*</exclude></excludes></artifactSet>
                     <relocations>
                         <relocation>
                             <pattern>com.github.retrooper.packetevents</pattern>
@@ -104,6 +106,18 @@
                         <relocation>
                             <pattern>io.github.retrooper.packetevents</pattern>
                             <shadedPattern>me.sunsetrqsv.antiseedcracker.lib.packetevents.impl</shadedPattern>
+                        </relocation>
+                        <relocation>
+                            <pattern>net.kyori.examination</pattern>
+                            <shadedPattern>me.sunsetrqsv.antiseedcracker.lib.examination</shadedPattern>
+                        </relocation>
+                        <relocation>
+                            <pattern>net.kyori.option</pattern>
+                            <shadedPattern>me.sunsetrqsv.antiseedcracker.lib.option</shadedPattern>
+                        </relocation>
+                        <relocation>
+                            <pattern>net.kyori.adventure.text.serializer</pattern>
+                            <shadedPattern>me.sunsetrqsv.antiseedcracker.lib.adventure.serializer</shadedPattern>
                         </relocation>
                         <relocation>
                             <pattern>org.bstats</pattern>

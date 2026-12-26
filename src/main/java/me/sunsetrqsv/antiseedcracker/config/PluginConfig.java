@@ -2,31 +2,31 @@ package me.sunsetrqsv.antiseedcracker.config;
 
 import org.bukkit.configuration.file.FileConfiguration;
 
-import java.util.Arrays;
-import java.util.Collections;
 import java.util.List;
+import java.util.Locale;
 
 public final class PluginConfig {
 
-    /**
-     * Default structures the recon monitor watches for. Deliberately excludes common
-     * structures (villages, mineshafts, ruined portals) that ordinary exploration
-     * triggers constantly — those would drown the signal in false positives. Matches
-     * the exact structure list SeedCrackerX is documented to use for bit-accumulation:
-     * shipwrecks, desert/jungle temples, swamp huts, pillager outposts, ocean
-     * monuments, igloos, buried treasure, End Cities, and ancient cities.
-     */
-    private static final List<String> DEFAULT_TRACKED_STRUCTURES = Collections.unmodifiableList(Arrays.asList(
+    private static final List<String> DEFAULT_TRACKED_STRUCTURES = List.of(
             "shipwreck", "shipwreck_beached", "desert_pyramid", "jungle_pyramid",
             "swamp_hut", "pillager_outpost", "monument", "igloo", "buried_treasure",
-            "end_city", "ancient_city"));
+            "end_city", "ancient_city", "trial_chambers"
+    );
+
+    private final boolean stealthMode;
+    private final boolean blockConsoleSeed;
+    private final boolean blockRconSeed;
 
     private final boolean interceptLogin;
     private final boolean interceptRespawn;
+    private final boolean rotateOnRespawn;
 
-    private final boolean seedRotationEnabled;
-    private final long    seedRotationIntervalSeconds;
-    private final boolean seedRotationLogEnabled;
+    private final boolean enchantmentRngEnabled;
+    private final boolean maskEnchantWindowProperty;
+    private final boolean lootRngEnabled;
+
+    private final boolean configAuditorEnabled;
+    private final boolean configAuditorOnStartup;
 
     private final boolean      endSpikesEnabled;
     private final List<String> endSpikeWorlds;
@@ -46,7 +46,11 @@ public final class PluginConfig {
 
     private final boolean      structureReconMonitorEnabled;
     private final int          structureReconThreshold;
+    private final int          structureReconMinDistinctTypes;
     private final int          structureReconWindowSeconds;
+    private final int          structureReconAlertCooldownSeconds;
+    private final int          structureReconTeleportGraceSeconds;
+    private final boolean      structureReconIgnoreCreativeAndSpectator;
     private final List<String> structureReconTrackedStructures;
 
     private final boolean      eyeOfEnderEnabled;
@@ -54,14 +58,17 @@ public final class PluginConfig {
     private final int          fakeStrongholdMinDist;
     private final int          fakeStrongholdMaxDist;
 
+    private final boolean treasureMapProtectionEnabled;
+    private final boolean treasureMapScrubItemComponents;
+    private final boolean treasureMapScrubMerchantOffers;
+    private final boolean treasureMapScrubEntityMetadata;
+
     private final boolean updateCheckerEnabled;
     private final String  modrinthProjectId;
 
     private final boolean databaseEnabled;
     private final boolean databaseLogEvents;
     private final int     databaseMaxEventAgeDays;
-
-    private final boolean treasureMapProtectionEnabled;
 
     private final List<String> extraBlockedCommands;
 
@@ -73,134 +80,159 @@ public final class PluginConfig {
     private final String messageSeedBlockedConsole;
 
     public PluginConfig(FileConfiguration cfg) {
-        this.interceptLogin   = cfg.getBoolean("seed_obfuscation.intercept_login",   true);
+        this.stealthMode      = cfg.getBoolean("stealth_mode", true);
+        this.blockConsoleSeed = cfg.getBoolean("command_protection.block_console_seed", false);
+        this.blockRconSeed    = cfg.getBoolean("command_protection.block_rcon_seed", true);
+
+        this.interceptLogin   = cfg.getBoolean("seed_obfuscation.intercept_login", true);
         this.interceptRespawn = cfg.getBoolean("seed_obfuscation.intercept_respawn", true);
+        this.rotateOnRespawn  = cfg.getBoolean("seed_obfuscation.rotate_on_respawn", false);
 
-        this.seedRotationEnabled = cfg.getBoolean("seed_rotation.enabled", true);
-        this.seedRotationIntervalSeconds = Math.max(30L,
-                cfg.getLong("seed_rotation.interval_seconds", 60L));
-        this.seedRotationLogEnabled = cfg.getBoolean("seed_rotation.log_rotation", false);
+        this.enchantmentRngEnabled     = cfg.getBoolean("enchantment_rng.enabled", true);
+        this.maskEnchantWindowProperty = cfg.getBoolean("enchantment_rng.mask_window_property", true);
+        this.lootRngEnabled            = cfg.getBoolean("loot_rng.enabled", true);
 
-        this.endSpikesEnabled     = cfg.getBoolean("structure_protection.end_spikes.enabled",      true);
-        this.endSpikeWorlds       = Collections.unmodifiableList(
-                cfg.getStringList("structure_protection.end_spikes.worlds"));
-        this.endSpikesModifyWorld = cfg.getBoolean("structure_protection.end_spikes.modify_world", true);
+        this.configAuditorEnabled   = cfg.getBoolean("config_auditor.enabled", true);
+        this.configAuditorOnStartup = cfg.getBoolean("config_auditor.run_on_startup", true);
 
-        this.endCitiesEnabled     = cfg.getBoolean("structure_protection.end_cities.enabled",      true);
-        this.endCityWorlds        = Collections.unmodifiableList(
-                cfg.getStringList("structure_protection.end_cities.worlds"));
-        this.endCitiesModifyWorld = cfg.getBoolean("structure_protection.end_cities.modify_world", true);
+        this.endSpikesEnabled     = cfg.getBoolean("structure_protection.end_spikes.enabled", false);
+        this.endSpikeWorlds       = List.copyOf(cfg.getStringList("structure_protection.end_spikes.worlds"));
+        this.endSpikesModifyWorld = cfg.getBoolean("structure_protection.end_spikes.modify_world", false);
 
-        this.spoofLocateEnabled   = cfg.getBoolean("structure_protection.spoof_locate_command.enabled",    true);
+        this.endCitiesEnabled     = cfg.getBoolean("structure_protection.end_cities.enabled", false);
+        this.endCityWorlds        = List.copyOf(cfg.getStringList("structure_protection.end_cities.worlds"));
+        this.endCitiesModifyWorld = cfg.getBoolean("structure_protection.end_cities.modify_world", false);
+
+        this.spoofLocateEnabled   = cfg.getBoolean("structure_protection.spoof_locate_command.enabled", true);
         this.spoofLocateMaxOffset = Math.max(100,
                 cfg.getInt("structure_protection.spoof_locate_command.max_offset", 2000));
 
         this.seedIntegrityMonitorEnabled = cfg.getBoolean("seed_integrity_monitor.enabled", true);
 
         this.slimeChunkObfuscationEnabled = cfg.getBoolean("slime_chunk_obfuscation.enabled", false);
-        this.slimeChunkObfuscationWorlds  = Collections.unmodifiableList(
-                cfg.getStringList("slime_chunk_obfuscation.worlds"));
+        this.slimeChunkObfuscationWorlds  = List.copyOf(cfg.getStringList("slime_chunk_obfuscation.worlds"));
 
-        this.structureReconMonitorEnabled = cfg.getBoolean("structure_recon_monitor.enabled", true);
-        this.structureReconThreshold      = Math.max(2,
+        this.structureReconMonitorEnabled             = cfg.getBoolean("structure_recon_monitor.enabled", true);
+        this.structureReconThreshold                  = Math.max(2,
                 cfg.getInt("structure_recon_monitor.threshold", 6));
-        this.structureReconWindowSeconds  = Math.max(30,
+        this.structureReconMinDistinctTypes           = Math.max(1,
+                cfg.getInt("structure_recon_monitor.min_distinct_types", 2));
+        this.structureReconWindowSeconds              = Math.max(30,
                 cfg.getInt("structure_recon_monitor.window_seconds", 900));
+        this.structureReconAlertCooldownSeconds       = Math.max(10,
+                cfg.getInt("structure_recon_monitor.alert_cooldown_seconds", 300));
+        this.structureReconTeleportGraceSeconds       = Math.max(0,
+                cfg.getInt("structure_recon_monitor.teleport_grace_seconds", 5));
+        this.structureReconIgnoreCreativeAndSpectator = cfg.getBoolean(
+                "structure_recon_monitor.ignore_creative_and_spectator", true);
         List<String> configuredStructures = cfg.getStringList("structure_recon_monitor.tracked_structures");
-        this.structureReconTrackedStructures = Collections.unmodifiableList(
-                configuredStructures.isEmpty() ? DEFAULT_TRACKED_STRUCTURES : configuredStructures);
+        this.structureReconTrackedStructures = configuredStructures.isEmpty()
+                ? DEFAULT_TRACKED_STRUCTURES
+                : List.copyOf(configuredStructures);
 
-        this.eyeOfEnderEnabled     = cfg.getBoolean("eye_of_ender_protection.enabled", true);
-        this.eyeOfEnderWorlds      = Collections.unmodifiableList(
-                cfg.getStringList("eye_of_ender_protection.worlds"));
+        this.eyeOfEnderEnabled     = cfg.getBoolean("eye_of_ender_protection.enabled", false);
+        this.eyeOfEnderWorlds      = List.copyOf(cfg.getStringList("eye_of_ender_protection.worlds"));
         this.fakeStrongholdMinDist = Math.max(100,
                 cfg.getInt("eye_of_ender_protection.fake_stronghold_min_distance", 800));
         this.fakeStrongholdMaxDist = Math.max(this.fakeStrongholdMinDist + 100,
                 cfg.getInt("eye_of_ender_protection.fake_stronghold_max_distance", 4000));
 
+        this.treasureMapProtectionEnabled    = cfg.getBoolean("treasure_map_protection.enabled", false);
+        this.treasureMapScrubItemComponents  = cfg.getBoolean("treasure_map_protection.scrub_item_components", true);
+        this.treasureMapScrubMerchantOffers  = cfg.getBoolean("treasure_map_protection.scrub_merchant_offers", true);
+        this.treasureMapScrubEntityMetadata  = cfg.getBoolean("treasure_map_protection.scrub_entity_metadata", true);
+
         this.updateCheckerEnabled = cfg.getBoolean("update_checker.enabled", true);
-        this.modrinthProjectId    = cfg.getString("update_checker.modrinth_id",
-                "YOUR_MODRINTH_PROJECT_ID");
+        this.modrinthProjectId    = cfg.getString("update_checker.modrinth_id", "gQUW81Bf");
 
-        this.databaseEnabled        = cfg.getBoolean("database.enabled", true);
-        this.databaseLogEvents      = cfg.getBoolean("database.log_events", true);
-        this.databaseMaxEventAgeDays = Math.max(1,
-                cfg.getInt("database.max_event_age_days", 30));
+        this.databaseEnabled         = cfg.getBoolean("database.enabled", true);
+        this.databaseLogEvents       = cfg.getBoolean("database.log_events", true);
+        this.databaseMaxEventAgeDays = Math.max(1, cfg.getInt("database.max_event_age_days", 30));
 
-        this.treasureMapProtectionEnabled =
-                cfg.getBoolean("treasure_map_protection.enabled", true);
-
-        this.extraBlockedCommands = Collections.unmodifiableList(
-                cfg.getStringList("extra_blocked_commands").stream()
-                        .map(String::toLowerCase)
-                        .collect(java.util.stream.Collectors.toList()));
+        this.extraBlockedCommands = cfg.getStringList("extra_blocked_commands").stream()
+                .map(s -> s.trim().toLowerCase(Locale.ROOT).replaceAll("\\s+", " "))
+                .filter(s -> !s.isEmpty())
+                .toList();
 
         this.commandProbingMonitorEnabled = cfg.getBoolean("command_probing_monitor.enabled", true);
-        this.commandProbingThreshold      = Math.max(2,
-                cfg.getInt("command_probing_monitor.threshold", 5));
-        this.commandProbingWindowSeconds  = Math.max(5,
-                cfg.getInt("command_probing_monitor.window_seconds", 30));
+        this.commandProbingThreshold      = Math.max(2, cfg.getInt("command_probing_monitor.threshold", 5));
+        this.commandProbingWindowSeconds  = Math.max(5, cfg.getInt("command_probing_monitor.window_seconds", 30));
 
         this.messageSeedBlockedPlayer = colorize(cfg.getString(
                 "messages.seed_blocked_player",
-                "&c[AntiSeedCracker] Access to world seed information is restricted."));
+                "&cUnknown or incomplete command, see below for error"));
         this.messageSeedBlockedConsole = colorize(cfg.getString(
                 "messages.seed_blocked_console",
-                "&c[AntiSeedCracker] Seed access is restricted. The real seed is never exposed."));
+                "&c[AntiSeedCracker] Seed access is restricted."));
     }
 
     private static String colorize(String s) {
         return s == null ? "" : s.replace('&', '§');
     }
 
-    public boolean isInterceptLogin()             { return interceptLogin; }
-    public boolean isInterceptRespawn()           { return interceptRespawn; }
+    public boolean isStealthMode()                     { return stealthMode; }
+    public boolean isBlockConsoleSeed()                { return blockConsoleSeed; }
+    public boolean isBlockRconSeed()                   { return blockRconSeed; }
 
-    public boolean isSeedRotationEnabled()          { return seedRotationEnabled; }
-    public long    getSeedRotationIntervalSeconds() { return seedRotationIntervalSeconds; }
-    public boolean isSeedRotationLogEnabled()       { return seedRotationLogEnabled; }
+    public boolean isInterceptLogin()                  { return interceptLogin; }
+    public boolean isInterceptRespawn()                { return interceptRespawn; }
+    public boolean isRotateOnRespawn()                 { return rotateOnRespawn; }
 
-    public boolean      isEndSpikesEnabled()     { return endSpikesEnabled; }
-    public List<String> getEndSpikeWorlds()      { return endSpikeWorlds; }
-    public boolean      isEndSpikesModifyWorld() { return endSpikesModifyWorld; }
+    public boolean isEnchantmentRngEnabled()           { return enchantmentRngEnabled; }
+    public boolean isMaskEnchantWindowProperty()       { return maskEnchantWindowProperty; }
+    public boolean isLootRngEnabled()                  { return lootRngEnabled; }
 
-    public boolean      isEndCitiesEnabled()     { return endCitiesEnabled; }
-    public List<String> getEndCityWorlds()       { return endCityWorlds; }
-    public boolean      isEndCitiesModifyWorld() { return endCitiesModifyWorld; }
+    public boolean isConfigAuditorEnabled()            { return configAuditorEnabled; }
+    public boolean isConfigAuditorOnStartup()          { return configAuditorOnStartup; }
 
-    public boolean isSpoofLocateEnabled()        { return spoofLocateEnabled; }
-    public int     getSpoofLocateMaxOffset()     { return spoofLocateMaxOffset; }
+    public boolean      isEndSpikesEnabled()           { return endSpikesEnabled; }
+    public List<String> getEndSpikeWorlds()            { return endSpikeWorlds; }
+    public boolean      isEndSpikesModifyWorld()       { return endSpikesModifyWorld; }
 
-    public boolean isSeedIntegrityMonitorEnabled() { return seedIntegrityMonitorEnabled; }
+    public boolean      isEndCitiesEnabled()           { return endCitiesEnabled; }
+    public List<String> getEndCityWorlds()             { return endCityWorlds; }
+    public boolean      isEndCitiesModifyWorld()       { return endCitiesModifyWorld; }
+
+    public boolean isSpoofLocateEnabled()              { return spoofLocateEnabled; }
+    public int     getSpoofLocateMaxOffset()           { return spoofLocateMaxOffset; }
+
+    public boolean isSeedIntegrityMonitorEnabled()     { return seedIntegrityMonitorEnabled; }
 
     public boolean      isSlimeChunkObfuscationEnabled() { return slimeChunkObfuscationEnabled; }
     public List<String> getSlimeChunkObfuscationWorlds() { return slimeChunkObfuscationWorlds; }
 
-    public boolean      isStructureReconMonitorEnabled()       { return structureReconMonitorEnabled; }
-    public int          getStructureReconThreshold()           { return structureReconThreshold; }
-    public int          getStructureReconWindowSeconds()       { return structureReconWindowSeconds; }
-    public List<String> getStructureReconTrackedStructures()   { return structureReconTrackedStructures; }
+    public boolean      isStructureReconMonitorEnabled()             { return structureReconMonitorEnabled; }
+    public int          getStructureReconThreshold()                 { return structureReconThreshold; }
+    public int          getStructureReconMinDistinctTypes()          { return structureReconMinDistinctTypes; }
+    public int          getStructureReconWindowSeconds()             { return structureReconWindowSeconds; }
+    public int          getStructureReconAlertCooldownSeconds()      { return structureReconAlertCooldownSeconds; }
+    public int          getStructureReconTeleportGraceSeconds()      { return structureReconTeleportGraceSeconds; }
+    public boolean      isStructureReconIgnoreCreativeAndSpectator() { return structureReconIgnoreCreativeAndSpectator; }
+    public List<String> getStructureReconTrackedStructures()         { return structureReconTrackedStructures; }
 
-    public boolean      isEyeOfEnderEnabled()      { return eyeOfEnderEnabled; }
-    public List<String> getEyeOfEnderWorlds()      { return eyeOfEnderWorlds; }
-    public int          getFakeStrongholdMinDist() { return fakeStrongholdMinDist; }
-    public int          getFakeStrongholdMaxDist() { return fakeStrongholdMaxDist; }
+    public boolean      isEyeOfEnderEnabled()          { return eyeOfEnderEnabled; }
+    public List<String> getEyeOfEnderWorlds()          { return eyeOfEnderWorlds; }
+    public int          getFakeStrongholdMinDist()     { return fakeStrongholdMinDist; }
+    public int          getFakeStrongholdMaxDist()     { return fakeStrongholdMaxDist; }
 
-    public boolean isUpdateCheckerEnabled()    { return updateCheckerEnabled; }
-    public String  getModrinthProjectId()      { return modrinthProjectId; }
+    public boolean isTreasureMapProtectionEnabled()    { return treasureMapProtectionEnabled; }
+    public boolean isTreasureMapScrubItemComponents()  { return treasureMapScrubItemComponents; }
+    public boolean isTreasureMapScrubMerchantOffers()  { return treasureMapScrubMerchantOffers; }
+    public boolean isTreasureMapScrubEntityMetadata()  { return treasureMapScrubEntityMetadata; }
 
-    public boolean isDatabaseEnabled()         { return databaseEnabled; }
-    public boolean isDatabaseLogEvents()       { return databaseLogEvents; }
-    public int     getDatabaseMaxEventAgeDays(){ return databaseMaxEventAgeDays; }
+    public boolean isUpdateCheckerEnabled()            { return updateCheckerEnabled; }
+    public String  getModrinthProjectId()              { return modrinthProjectId; }
 
-    public boolean isTreasureMapProtectionEnabled() { return treasureMapProtectionEnabled; }
+    public boolean isDatabaseEnabled()                 { return databaseEnabled; }
+    public boolean isDatabaseLogEvents()               { return databaseLogEvents; }
+    public int     getDatabaseMaxEventAgeDays()        { return databaseMaxEventAgeDays; }
 
-    public List<String> getExtraBlockedCommands()   { return extraBlockedCommands; }
+    public List<String> getExtraBlockedCommands()      { return extraBlockedCommands; }
 
-    public boolean isCommandProbingMonitorEnabled() { return commandProbingMonitorEnabled; }
-    public int     getCommandProbingThreshold()     { return commandProbingThreshold; }
-    public int     getCommandProbingWindowSeconds() { return commandProbingWindowSeconds; }
+    public boolean isCommandProbingMonitorEnabled()    { return commandProbingMonitorEnabled; }
+    public int     getCommandProbingThreshold()        { return commandProbingThreshold; }
+    public int     getCommandProbingWindowSeconds()    { return commandProbingWindowSeconds; }
 
-    public String getMessageSeedBlockedPlayer()  { return messageSeedBlockedPlayer; }
-    public String getMessageSeedBlockedConsole() { return messageSeedBlockedConsole; }
+    public String getMessageSeedBlockedPlayer()        { return messageSeedBlockedPlayer; }
+    public String getMessageSeedBlockedConsole()       { return messageSeedBlockedConsole; }
 }

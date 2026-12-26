@@ -1,7 +1,10 @@
 package me.sunsetrqsv.antiseedcracker.listeners;
 
 import me.sunsetrqsv.antiseedcracker.AntiSeedCrackerPlugin;
+import me.sunsetrqsv.antiseedcracker.database.DatabaseManager;
 import me.sunsetrqsv.antiseedcracker.scheduler.FoliaSchedulerUtil;
+import org.bukkit.Bukkit;
+import org.bukkit.Location;
 import org.bukkit.Material;
 import org.bukkit.NamespacedKey;
 import org.bukkit.World;
@@ -9,6 +12,8 @@ import org.bukkit.World.Environment;
 import org.bukkit.block.Block;
 import org.bukkit.boss.DragonBattle;
 import org.bukkit.boss.DragonBattle.RespawnPhase;
+import org.bukkit.entity.EnderCrystal;
+import org.bukkit.entity.Entity;
 import org.bukkit.entity.EntityType;
 import org.bukkit.event.EventHandler;
 import org.bukkit.event.EventPriority;
@@ -23,33 +28,36 @@ import java.util.Arrays;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicInteger;
 
+/**
+ * Shuffles End obsidian pillar cap heights using exact vanilla {@code Math.floor} pillar
+ * coordinates, adjusting the obsidian shaft, bedrock cap, and perched {@link EnderCrystal}
+ * together so the visual pillar height matches the shuffled cap.
+ */
 public final class EndSpikeProtector implements Listener {
 
     private static final int[] VANILLA_HEIGHTS = {76, 79, 82, 85, 88, 91, 94, 97, 100, 103};
     private static final int CAP_MIN = 65;
     private static final int CAP_MAX = 120;
 
-    private static final double[] PILLAR_ANGLES;
-    static {
-        PILLAR_ANGLES = new double[10];
-        for (int i = 0; i < 10; i++) {
-            PILLAR_ANGLES[i] = i * (2.0 * Math.PI / 10.0);
-        }
-    }
-
     private static final SecureRandom RNG = new SecureRandom();
 
     private final AntiSeedCrackerPlugin plugin;
     private final NamespacedKey modifiedKey;
-
-    /** Worlds currently running a respawn-cycle poll loop, to avoid starting one per crystal
-     *  (all 4 respawn crystals fire {@link EntityPlaceEvent} independently). */
     private final Set<UUID> pollingWorlds = ConcurrentHashMap.newKeySet();
 
     public EndSpikeProtector(AntiSeedCrackerPlugin plugin) {
         this.plugin      = plugin;
         this.modifiedKey = new NamespacedKey(plugin, "asc_spike_modified");
+    }
+
+    /** Exact vanilla SpikeFeature center X/Z coordinates for pillar index 0..9. */
+    public static int[] vanillaPillarCenter(int index) {
+        double angle = 2.0 * (-Math.PI + (Math.PI / 10.0) * index);
+        int x = (int) Math.floor(42.0 * Math.cos(angle));
+        int z = (int) Math.floor(42.0 * Math.sin(angle));
+        return new int[]{x, z};
     }
 
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
@@ -61,7 +69,7 @@ public final class EndSpikeProtector implements Listener {
 
     public void triggerModification(World world) {
         if (!shouldProcess(world)) return;
-        scheduleModification(world);
+        FoliaSchedulerUtil.runAtChunk(plugin, world, 0, 0, () -> scheduleModification(world));
     }
 
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
@@ -75,12 +83,13 @@ public final class EndSpikeProtector implements Listener {
         if (placedOn == null || placedOn.getType() != Material.BEDROCK) return;
         if (Math.abs(placedOn.getX()) > 3 || Math.abs(placedOn.getZ()) > 3) return;
 
-        // All 4 respawn crystals fire this event independently within the same tick or two;
-        // without this guard each one would start its own redundant 300-attempt poll loop.
-        if (!pollingWorlds.add(world.getUID())) return;
+        UUID worldUid = world.getUID();
+        if (!pollingWorlds.add(worldUid)) return;
 
-        world.getPersistentDataContainer().set(modifiedKey, PersistentDataType.BOOLEAN, false);
-        schedulePollForRespawnEnd(world, 0);
+        FoliaSchedulerUtil.runAtChunk(plugin, world, 0, 0, () -> {
+            world.getPersistentDataContainer().set(modifiedKey, PersistentDataType.BOOLEAN, false);
+            schedulePollForRespawnEnd(worldUid, 0);
+        });
     }
 
     private boolean shouldProcess(World world) {
@@ -90,72 +99,163 @@ public final class EndSpikeProtector implements Listener {
     }
 
     private void scheduleModification(World world) {
-        // Checked before touching the PDC at all: if this flag were set while modify_world
-        // was off, turning modify_world on later would find "already modified" already true
-        // and permanently skip the shuffle for this world.
         if (!plugin.getPluginConfig().isEndSpikesModifyWorld()) return;
 
-        Boolean alreadyModified = world.getPersistentDataContainer()
-                .getOrDefault(modifiedKey, PersistentDataType.BOOLEAN, false);
+        boolean alreadyModified = Boolean.TRUE.equals(world.getPersistentDataContainer()
+                .get(modifiedKey, PersistentDataType.BOOLEAN));
         if (alreadyModified) return;
-        world.getPersistentDataContainer().set(modifiedKey, PersistentDataType.BOOLEAN, true);
 
-        int[] heights = Arrays.copyOf(VANILLA_HEIGHTS, VANILLA_HEIGHTS.length);
-        for (int i = heights.length - 1; i > 0; i--) {
+        int[] targetHeights = Arrays.copyOf(VANILLA_HEIGHTS, VANILLA_HEIGHTS.length);
+        for (int i = targetHeights.length - 1; i > 0; i--) {
             int j = RNG.nextInt(i + 1);
-            int tmp = heights[i]; heights[i] = heights[j]; heights[j] = tmp;
+            int tmp = targetHeights[i];
+            targetHeights[i] = targetHeights[j];
+            targetHeights[j] = tmp;
         }
+
+        AtomicInteger remaining = new AtomicInteger(VANILLA_HEIGHTS.length);
+        AtomicInteger modifiedCount = new AtomicInteger(0);
+
         for (int i = 0; i < VANILLA_HEIGHTS.length; i++) {
-            modifyPillarCap(world, i, heights[i]);
+            final int index = i;
+            final int newHeight = targetHeights[i];
+            int[] center = vanillaPillarCenter(index);
+            int cx = center[0] >> 4;
+            int cz = center[1] >> 4;
+
+            FoliaSchedulerUtil.runAtChunk(plugin, world, cx, cz, () -> {
+                if (adjustPillar(world, center[0], center[1], newHeight)) {
+                    modifiedCount.incrementAndGet();
+                }
+                if (remaining.decrementAndGet() == 0 && modifiedCount.get() > 0) {
+                    FoliaSchedulerUtil.runAtChunk(plugin, world, 0, 0, () -> {
+                        world.getPersistentDataContainer()
+                                .set(modifiedKey, PersistentDataType.BOOLEAN, true);
+                        DatabaseManager db = plugin.getDatabaseManager();
+                        if (db != null && plugin.getPluginConfig().isDatabaseLogEvents()) {
+                            db.logEvent(DatabaseManager.EventType.END_SPIKE_PROTECTED,
+                                    "", "SYSTEM", world.getName(),
+                                    "Shuffled " + modifiedCount.get() + "/10 End spike heights");
+                        }
+                    });
+                }
+            });
         }
     }
 
-    private void modifyPillarCap(World world, int index, int newHeight) {
-        double x = 42.0 * Math.cos(PILLAR_ANGLES[index]);
-        double z = 42.0 * Math.sin(PILLAR_ANGLES[index]);
-        int cx = (int) Math.floor(x) >> 4;
-        int cz = (int) Math.floor(z) >> 4;
+    private boolean adjustPillar(World world, int centerX, int centerZ, int newHeight) {
+        int oldY = -1;
+        for (int y = CAP_MAX; y >= CAP_MIN; y--) {
+            if (world.getBlockAt(centerX, y, centerZ).getType() == Material.BEDROCK) {
+                oldY = y;
+                break;
+            }
+        }
+        if (oldY < 0) return false;
+        if (oldY == newHeight) return true;
 
-        FoliaSchedulerUtil.runAtChunk(plugin, world, cx, cz, () -> {
-            Block cap = null;
-            for (int y = CAP_MAX; y >= CAP_MIN; y--) {
-                Block b = world.getBlockAt((int) Math.round(x), y, (int) Math.round(z));
-                if (b.getType() == Material.BEDROCK) {
-                    cap = b;
-                    break;
+        int radius = measureObsidianRadius(world, centerX, oldY - 1, centerZ);
+
+        Location oldCapCenter = new Location(world, centerX + 0.5, oldY + 1.0, centerZ + 0.5);
+        for (Entity entity : world.getNearbyEntities(oldCapCenter, 1.5, 2.0, 1.5)) {
+            if (entity instanceof EnderCrystal crystal) {
+                crystal.teleportAsync(new Location(world, centerX + 0.5, newHeight + 1.0, centerZ + 0.5));
+            }
+        }
+
+        world.getBlockAt(centerX, oldY, centerZ).setType(Material.OBSIDIAN, false);
+        Block aboveOld = world.getBlockAt(centerX, oldY + 1, centerZ);
+        if (aboveOld.getType() == Material.FIRE) {
+            aboveOld.setType(Material.AIR, false);
+        }
+
+        if (newHeight > oldY) {
+            for (int y = oldY; y < newHeight; y++) {
+                fillObsidianDisk(world, centerX, y, centerZ, radius);
+            }
+        } else {
+            int trimTop = Math.min(CAP_MAX + 5, oldY + 4);
+            for (int y = newHeight + 1; y <= trimTop; y++) {
+                clearPillarLayer(world, centerX, y, centerZ, radius + 1);
+            }
+        }
+
+        world.getBlockAt(centerX, newHeight, centerZ).setType(Material.BEDROCK, false);
+        return true;
+    }
+
+    private static int measureObsidianRadius(World world, int cx, int y, int cz) {
+        int r = 1;
+        while (r <= 5 && world.getBlockAt(cx + r, y, cz).getType() == Material.OBSIDIAN) {
+            r++;
+        }
+        return Math.max(2, r - 1);
+    }
+
+    private static void fillObsidianDisk(World world, int cx, int y, int cz, int radius) {
+        int rSq = radius * radius + 1;
+        for (int dx = -radius; dx <= radius; dx++) {
+            for (int dz = -radius; dz <= radius; dz++) {
+                if (dx * dx + dz * dz <= rSq) {
+                    Block b = world.getBlockAt(cx + dx, y, cz + dz);
+                    if (b.getType() == Material.AIR || b.getType() == Material.IRON_BARS) {
+                        b.setType(Material.OBSIDIAN, false);
+                    }
                 }
             }
-            if (cap == null) return;
-
-            cap.setType(Material.OBSIDIAN, false);
-
-            Block newCap = world.getBlockAt(cap.getX(), newHeight, cap.getZ());
-            newCap.setType(Material.BEDROCK, false);
-        });
+        }
     }
 
-    private void schedulePollForRespawnEnd(World world, int attemptCount) {
+    private static void clearPillarLayer(World world, int cx, int y, int cz, int radius) {
+        for (int dx = -radius; dx <= radius; dx++) {
+            for (int dz = -radius; dz <= radius; dz++) {
+                Block b = world.getBlockAt(cx + dx, y, cz + dz);
+                Material type = b.getType();
+                if (type == Material.OBSIDIAN || type == Material.IRON_BARS || type == Material.FIRE) {
+                    b.setType(Material.AIR, false);
+                }
+            }
+        }
+    }
+
+    private void schedulePollForRespawnEnd(UUID worldUid, int attemptCount) {
+        if (!pollingWorlds.contains(worldUid)) return;
+        World world = Bukkit.getWorld(worldUid);
+        if (world == null) {
+            pollingWorlds.remove(worldUid);
+            return;
+        }
         if (attemptCount > 300) {
-            pollingWorlds.remove(world.getUID());
+            pollingWorlds.remove(worldUid);
             scheduleModification(world);
             return;
         }
-        FoliaSchedulerUtil.runGlobalDelayed(plugin, () -> {
-            DragonBattle battle = world.getEnderDragonBattle();
+        FoliaSchedulerUtil.runAtChunkDelayed(plugin, world, 0, 0, () -> {
+            World liveWorld = Bukkit.getWorld(worldUid);
+            if (liveWorld == null || !pollingWorlds.contains(worldUid)) {
+                pollingWorlds.remove(worldUid);
+                return;
+            }
+            DragonBattle battle = liveWorld.getEnderDragonBattle();
             RespawnPhase phase = (battle == null) ? null : battle.getRespawnPhase();
             boolean summoning = phase == RespawnPhase.START
                     || phase == RespawnPhase.PREPARING_TO_SUMMON_PILLARS
                     || phase == RespawnPhase.SUMMONING_PILLARS;
             if (summoning) {
-                schedulePollForRespawnEnd(world, attemptCount + 1);
+                schedulePollForRespawnEnd(worldUid, attemptCount + 1);
             } else {
-                pollingWorlds.remove(world.getUID());
-                scheduleModification(world);
+                pollingWorlds.remove(worldUid);
+                scheduleModification(liveWorld);
             }
         }, 20L);
     }
 
+    public void forgetWorld(UUID worldUid) {
+        pollingWorlds.remove(worldUid);
+    }
+
     public void unregister() {
+        pollingWorlds.clear();
         HandlerList.unregisterAll(this);
     }
 }

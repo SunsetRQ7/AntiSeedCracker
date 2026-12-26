@@ -3,16 +3,36 @@ package me.sunsetrqsv.antiseedcracker.packets;
 import com.github.retrooper.packetevents.event.PacketListenerAbstract;
 import com.github.retrooper.packetevents.event.PacketListenerPriority;
 import com.github.retrooper.packetevents.event.PacketSendEvent;
+import com.github.retrooper.packetevents.protocol.component.ComponentTypes;
+import com.github.retrooper.packetevents.protocol.component.builtin.item.ItemMapDecorations;
+import com.github.retrooper.packetevents.protocol.entity.data.EntityData;
+import com.github.retrooper.packetevents.protocol.entity.data.EntityDataTypes;
+import com.github.retrooper.packetevents.protocol.item.ItemStack;
 import com.github.retrooper.packetevents.protocol.item.mapdecoration.MapDecorationType;
 import com.github.retrooper.packetevents.protocol.packettype.PacketType;
+import com.github.retrooper.packetevents.protocol.player.User;
+import com.github.retrooper.packetevents.protocol.recipe.data.MerchantOffer;
+import com.github.retrooper.packetevents.wrapper.play.server.WrapperPlayServerEntityMetadata;
 import com.github.retrooper.packetevents.wrapper.play.server.WrapperPlayServerMapData;
 import com.github.retrooper.packetevents.wrapper.play.server.WrapperPlayServerMapData.MapDecoration;
+import com.github.retrooper.packetevents.wrapper.play.server.WrapperPlayServerMerchantOffers;
+import com.github.retrooper.packetevents.wrapper.play.server.WrapperPlayServerSetSlot;
+import com.github.retrooper.packetevents.wrapper.play.server.WrapperPlayServerWindowItems;
 import me.sunsetrqsv.antiseedcracker.AntiSeedCrackerPlugin;
 import me.sunsetrqsv.antiseedcracker.database.DatabaseManager;
-import org.bukkit.entity.Player;
 
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Optional;
+import java.util.UUID;
 
+/**
+ * 5-channel explorer/treasure map coordinate scrubber:
+ * MAP_DATA, SET_SLOT, WINDOW_ITEMS, MERCHANT_OFFERS (Cartographer previews),
+ * and ENTITY_METADATA (ItemFrames / dropped Items).
+ */
 public final class MapSeedInterceptor extends PacketListenerAbstract {
 
     private final AntiSeedCrackerPlugin plugin;
@@ -24,23 +44,49 @@ public final class MapSeedInterceptor extends PacketListenerAbstract {
 
     @Override
     public void onPacketSend(PacketSendEvent event) {
-        if (event.getPacketType() != PacketType.Play.Server.MAP_DATA) return;
-        if (!plugin.getPluginConfig().isTreasureMapProtectionEnabled()) return;
+        if (event.isCancelled()) return;
+        var type = event.getPacketType();
+        if (type != PacketType.Play.Server.MAP_DATA
+                && type != PacketType.Play.Server.SET_SLOT
+                && type != PacketType.Play.Server.WINDOW_ITEMS
+                && type != PacketType.Play.Server.MERCHANT_OFFERS
+                && type != PacketType.Play.Server.ENTITY_METADATA) {
+            return;
+        }
 
+        var cfg = plugin.getPluginConfig();
+        if (!cfg.isTreasureMapProtectionEnabled()) return;
+
+        if (type == PacketType.Play.Server.MAP_DATA) {
+            handleMapData(event);
+        } else if (type == PacketType.Play.Server.SET_SLOT && cfg.isTreasureMapScrubItemComponents()) {
+            handleSetSlot(event);
+        } else if (type == PacketType.Play.Server.WINDOW_ITEMS && cfg.isTreasureMapScrubItemComponents()) {
+            handleWindowItems(event);
+        } else if (type == PacketType.Play.Server.MERCHANT_OFFERS && cfg.isTreasureMapScrubMerchantOffers()) {
+            handleMerchantOffers(event);
+        } else if (type == PacketType.Play.Server.ENTITY_METADATA && cfg.isTreasureMapScrubEntityMetadata()) {
+            handleEntityMetadata(event);
+        }
+    }
+
+    private void handleMapData(PacketSendEvent event) {
         try {
             WrapperPlayServerMapData wrapper = new WrapperPlayServerMapData(event);
-
             List<MapDecoration> decorations = wrapper.getDecorations();
             if (decorations == null || decorations.isEmpty()) return;
 
             int mapId = wrapper.getMapId();
+            long salt = plugin.getSeedManager().getSessionSalt();
             boolean modified = false;
+
             for (MapDecoration deco : decorations) {
                 if (isStructureDecoration(deco.getType())) {
                     byte origX = deco.getX();
                     byte origY = deco.getY();
-                    deco.setX(fakeCoordinate(mapId, deco.getType(), origX, origY, false));
-                    deco.setY(fakeCoordinate(mapId, deco.getType(), origX, origY, true));
+                    String typeName = deco.getType().getName().toString();
+                    deco.setX(fakeCoordinate(salt, mapId, typeName, origX, origY, false));
+                    deco.setY(fakeCoordinate(salt, mapId, typeName, origX, origY, true));
                     modified = true;
                 }
             }
@@ -48,67 +94,184 @@ public final class MapSeedInterceptor extends PacketListenerAbstract {
             if (modified) {
                 wrapper.setDecorations(decorations);
                 event.markForReEncode(true);
+                logScramble(event, "MAP_DATA markers scrambled (map #" + mapId + ")");
+            }
+        } catch (Exception e) {
+            plugin.getLogger().fine("[ASC] MapSeedInterceptor MAP_DATA skipped: " + e.getMessage());
+        }
+    }
 
-                DatabaseManager db = plugin.getDatabaseManager();
-                if (db != null && plugin.getPluginConfig().isDatabaseLogEvents()) {
-                    Object raw = event.getPlayer();
-                    if (raw instanceof Player player) {
-                        db.logEvent(DatabaseManager.EventType.TREASURE_MAP_SCRAMBLED,
-                                player.getUniqueId().toString(),
-                                player.getName(),
-                                player.getWorld().getName(),
-                                "Structure map marker scrambled");
-                    }
+    private void handleSetSlot(PacketSendEvent event) {
+        try {
+            WrapperPlayServerSetSlot wrapper = new WrapperPlayServerSetSlot(event);
+            ItemStack item = wrapper.getItem();
+            if (scrubItemMapDecorations(item)) {
+                wrapper.setItem(item);
+                event.markForReEncode(true);
+                logScramble(event, "SET_SLOT MAP_DECORATIONS scrubbed");
+            }
+        } catch (Exception e) {
+            plugin.getLogger().fine("[ASC] MapSeedInterceptor SET_SLOT skipped: " + e.getMessage());
+        }
+    }
+
+    private void handleWindowItems(PacketSendEvent event) {
+        try {
+            WrapperPlayServerWindowItems wrapper = new WrapperPlayServerWindowItems(event);
+            boolean modified = false;
+            List<ItemStack> items = wrapper.getItems();
+            if (items != null) {
+                for (ItemStack item : items) {
+                    if (scrubItemMapDecorations(item)) modified = true;
                 }
             }
-
+            Optional<ItemStack> carried = wrapper.getCarriedItem();
+            if (carried.isPresent() && scrubItemMapDecorations(carried.get())) {
+                modified = true;
+            }
+            if (modified) {
+                if (items != null) wrapper.setItems(items);
+                carried.ifPresent(wrapper::setCarriedItem);
+                event.markForReEncode(true);
+                logScramble(event, "WINDOW_ITEMS MAP_DECORATIONS scrubbed");
+            }
         } catch (Exception e) {
-            plugin.getLogger().fine(
-                    "[AntiSeedCracker] MapSeedInterceptor skipped: " + e.getMessage());
+            plugin.getLogger().fine("[ASC] MapSeedInterceptor WINDOW_ITEMS skipped: " + e.getMessage());
         }
     }
 
-    /**
-     * Matches against the real vanilla map decoration type IDs (verified against
-     * {@code org.bukkit.map.MapCursor.Type}: no "treasure", "pillager", or "bastion" type
-     * exists at all — those three never matched anything. Buried treasure maps actually use
-     * {@code TARGET_X}, which was previously missing here, so buried treasure locations
-     * (one of this plugin's own named SeedCrackerX signals) were never actually scrambled.
-     */
-    private static boolean isStructureDecoration(MapDecorationType type) {
+    private void handleMerchantOffers(PacketSendEvent event) {
         try {
-            String name = type.getName().toString().toUpperCase();
-            return name.contains("MANSION")
-                    || name.contains("MONUMENT")
-                    || name.contains("TARGET_X")
-                    || name.contains("RED_X")
-                    || name.contains("TRIAL_CHAMBERS")
-                    || name.contains("VILLAGE")
-                    || name.contains("JUNGLE_TEMPLE")
-                    || name.contains("SWAMP_HUT");
-        } catch (Exception ignored) {
-            return false;
+            WrapperPlayServerMerchantOffers wrapper = new WrapperPlayServerMerchantOffers(event);
+            List<MerchantOffer> offers = wrapper.getMerchantOffers();
+            if (offers == null || offers.isEmpty()) return;
+
+            boolean modified = false;
+            for (MerchantOffer offer : offers) {
+                ItemStack out = offer.getOutputItem();
+                if (scrubItemMapDecorations(out)) {
+                    offer.setOutputItem(out);
+                    modified = true;
+                }
+            }
+            if (modified) {
+                wrapper.setMerchantOffers(offers);
+                event.markForReEncode(true);
+                logScramble(event, "MERCHANT_OFFERS explorer map preview scrubbed");
+            }
+        } catch (Exception e) {
+            plugin.getLogger().fine("[ASC] MapSeedInterceptor MERCHANT_OFFERS skipped: " + e.getMessage());
         }
     }
 
-    /**
-     * Derives a fake coordinate deterministically from the map ID, icon type, and real
-     * position instead of drawing fresh randomness per packet. MAP_DATA resends the full
-     * decoration list on every update while a player views the map; a fresh random value
-     * each time made the icon visibly jitter/teleport around the map every tick, which is
-     * a far more obvious "something is spoofing this" tell than a fixed wrong position.
-     */
-    private static byte fakeCoordinate(int mapId, MapDecorationType type, byte origX, byte origY, boolean axisY) {
-        long h = mapId;
-        h = h * 31 + type.getName().toString().hashCode();
-        h = h * 31 + origX;
-        h = h * 31 + origY;
-        h = h * 31 + (axisY ? 1 : 0);
+    private void handleEntityMetadata(PacketSendEvent event) {
+        try {
+            WrapperPlayServerEntityMetadata wrapper = new WrapperPlayServerEntityMetadata(event);
+            List<EntityData<?>> metadata = wrapper.getEntityMetadata();
+            if (metadata == null || metadata.isEmpty()) return;
+
+            boolean modified = false;
+            for (EntityData<?> data : metadata) {
+                if (data.getType() == EntityDataTypes.ITEMSTACK && data.getValue() instanceof ItemStack stack) {
+                    if (scrubItemMapDecorations(stack)) modified = true;
+                } else if (data.getType() == EntityDataTypes.OPTIONAL_ITEMSTACK
+                        && data.getValue() instanceof Optional<?> opt
+                        && opt.isPresent()
+                        && opt.get() instanceof ItemStack stack) {
+                    if (scrubItemMapDecorations(stack)) modified = true;
+                }
+            }
+            if (modified) {
+                wrapper.setEntityMetadata(metadata);
+                event.markForReEncode(true);
+                logScramble(event, "ENTITY_METADATA explorer map scrubbed");
+            }
+        } catch (Exception e) {
+            plugin.getLogger().fine("[ASC] MapSeedInterceptor ENTITY_METADATA skipped: " + e.getMessage());
+        }
+    }
+
+    private boolean scrubItemMapDecorations(ItemStack item) {
+        if (item == null || item.isEmpty()) return false;
+        Optional<ItemMapDecorations> opt = item.getComponent(ComponentTypes.MAP_DECORATIONS);
+        if (opt.isEmpty()) return false;
+
+        Map<String, ItemMapDecorations.Decoration> existing = opt.get().getDecorations();
+        if (existing == null || existing.isEmpty()) return false;
+
+        long salt = plugin.getSeedManager().getSessionSalt();
+        int mapId = item.getComponent(ComponentTypes.MAP_ID).orElse(0);
+        boolean modified = false;
+        Map<String, ItemMapDecorations.Decoration> updated = new LinkedHashMap<>(existing.size());
+
+        for (Map.Entry<String, ItemMapDecorations.Decoration> entry : existing.entrySet()) {
+            ItemMapDecorations.Decoration deco = entry.getValue();
+            if (deco != null && isStructureDecoration(deco.getType())) {
+                String typeName = deco.getType().getName().toString();
+                double fakeX = fakeWorldCoord(salt, mapId, typeName, deco.getX(), deco.getZ(), false);
+                double fakeZ = fakeWorldCoord(salt, mapId, typeName, deco.getX(), deco.getZ(), true);
+                updated.put(entry.getKey(), new ItemMapDecorations.Decoration(
+                        deco.getType(), fakeX, fakeZ, deco.getRotation()));
+                modified = true;
+            } else {
+                updated.put(entry.getKey(), deco);
+            }
+        }
+
+        if (modified) {
+            item.setComponent(ComponentTypes.MAP_DECORATIONS, new ItemMapDecorations(updated));
+        }
+        return modified;
+    }
+
+    private void logScramble(PacketSendEvent event, String detail) {
+        DatabaseManager db = plugin.getDatabaseManager();
+        if (db == null || !plugin.getPluginConfig().isDatabaseLogEvents()) return;
+        User user = event.getUser();
+        UUID uuid = user != null ? user.getUUID() : null;
+        String name = user != null && user.getName() != null ? user.getName() : "unknown";
+        db.logEvent(DatabaseManager.EventType.TREASURE_MAP_SCRAMBLED,
+                uuid != null ? uuid.toString() : "", name, "packet", detail);
+    }
+
+    private static boolean isStructureDecoration(MapDecorationType type) {
+        if (type == null || type.getName() == null) return false;
+        String name = type.getName().toString().toUpperCase(Locale.ROOT);
+        return name.contains("MANSION")
+                || name.contains("MONUMENT")
+                || name.contains("TARGET_X")
+                || name.contains("RED_X")
+                || name.contains("TRIAL_CHAMBERS")
+                || name.contains("VILLAGE")
+                || name.contains("JUNGLE_TEMPLE")
+                || name.contains("SWAMP_HUT");
+    }
+
+    static byte fakeCoordinate(long sessionSalt, int mapId, String typeName,
+                               byte origX, byte origY, boolean axisY) {
+        return (byte) mix64(sessionSalt, mapId, typeName.hashCode(), origX, origY, axisY);
+    }
+
+    static double fakeWorldCoord(long sessionSalt, int mapId, String typeName,
+                                 double origX, double origZ, boolean axisZ) {
+        long h = mix64(sessionSalt, mapId, typeName.hashCode(),
+                (long) Math.floor(origX), (long) Math.floor(origZ), axisZ);
+        int offset = (int) (Math.floorMod(h, 8192L) - 4096L);
+        return (offset & ~15) + 8.0;
+    }
+
+    private static long mix64(long salt, int mapId, int typeHash, long a, long b, boolean axis) {
+        long h = salt;
+        h = h * 31L + mapId;
+        h = h * 31L + typeHash;
+        h = h * 31L + a;
+        h = h * 31L + b;
+        h = h * 31L + (axis ? 0x9E3779B97F4A7C15L : 0xBF58476D1CE4E5B9L);
         h ^= (h >>> 33);
         h *= 0xff51afd7ed558ccdL;
         h ^= (h >>> 33);
         h *= 0xc4ceb9fe1a85ec53L;
         h ^= (h >>> 33);
-        return (byte) h;
+        return h;
     }
 }
