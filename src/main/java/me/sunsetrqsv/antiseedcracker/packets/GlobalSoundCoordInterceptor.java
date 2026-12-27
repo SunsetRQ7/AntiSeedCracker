@@ -18,6 +18,8 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ThreadLocalRandom;
+import java.util.concurrent.atomic.LongAdder;
 
 /**
  * Zero-friction coordinate-exploit shield on the outbound Netty pipeline.
@@ -34,7 +36,9 @@ import java.util.concurrent.ConcurrentHashMap;
  *       Lightning thunder ({@code entity.lightning_bolt.thunder}) is audible up to 160,000 blocks
  *       away, leaking loaded-chunk base locations. When the sound origin is farther than the
  *       configured horizontal threshold (default {@code 128} blocks), rewrites the origin to the
- *       receiving player's cached position so ambient thunder stays natural while triangulation fails.</li>
+ *       receiving player's cached position (block-space {@link Vector3d}; PacketEvents scales by
+ *       {@code 8.0F} on write) AND randomizes the packet {@code seed} and {@code pitch} within the
+ *       vanilla {@code [0.8, 1.0]} range to defeat cross-account strike fingerprinting.</li>
  * </ul>
  *
  * <p>Uses a thread-safe cached coordinate table updated from Bukkit/Folia entity events so the Netty
@@ -47,9 +51,11 @@ public final class GlobalSoundCoordInterceptor extends PacketListenerAbstract {
     public static final int EFFECT_END_PORTAL_OPEN    = 1038;
 
     private static final int[] DEFAULT_FALLBACK_POS = new int[]{0, 64, 0};
+    private static final int   MAX_WORLD_BORDER_COORD = 30_000_000;
 
     private final AntiSeedCrackerPlugin plugin;
     private final Map<UUID, int[]> cachedPlayerPos = new ConcurrentHashMap<>();
+    private final LongAdder spoofedPacketCount = new LongAdder();
 
     public GlobalSoundCoordInterceptor(AntiSeedCrackerPlugin plugin) {
         super(PacketListenerPriority.HIGHEST);
@@ -58,8 +64,17 @@ public final class GlobalSoundCoordInterceptor extends PacketListenerAbstract {
 
     public void updatePlayerPosition(UUID uuid, int blockX, int blockY, int blockZ) {
         if (uuid != null) {
-            cachedPlayerPos.put(uuid, new int[]{blockX, blockY, blockZ});
+            // Clamp to world border so PacketEvents SOUND_EFFECT fixed-point (x * 8) can never overflow int32.
+            cachedPlayerPos.put(uuid, new int[]{
+                    clampCoord(blockX),
+                    Math.max(-2048, Math.min(2048, blockY)),
+                    clampCoord(blockZ)
+            });
         }
+    }
+
+    static int clampCoord(int coord) {
+        return Math.max(-MAX_WORLD_BORDER_COORD, Math.min(MAX_WORLD_BORDER_COORD, coord));
     }
 
     public void removePlayer(UUID uuid) {
@@ -70,6 +85,10 @@ public final class GlobalSoundCoordInterceptor extends PacketListenerAbstract {
 
     public void clearAll() {
         cachedPlayerPos.clear();
+    }
+
+    public long getSpoofedPacketCount() {
+        return spoofedPacketCount.sum();
     }
 
     @Override
@@ -97,16 +116,29 @@ public final class GlobalSoundCoordInterceptor extends PacketListenerAbstract {
 
         try {
             WrapperPlayServerEffect wrapper = new WrapperPlayServerEffect(event);
-            if (!wrapper.isGlobalEvent() || !isGlobalCoordEffect(wrapper.getType())) return;
+            if (!isGlobalCoordEffect(wrapper.getType())) {
+                event.setLastUsedWrapper(null);
+                return;
+            }
 
             User user = event.getUser();
             UUID uuid = user != null ? user.getUUID() : null;
             int[] pos = resolveCachedPos(uuid);
+            Vector3i origin = wrapper.getPosition();
+            int maxDist = cfg.getThunderMaxUnspoofedDistance();
+            if (!wrapper.isGlobalEvent() && origin != null
+                    && !exceedsHorizontalDistance(origin.getX(), origin.getZ(), pos[0], pos[2], maxDist)) {
+                event.setLastUsedWrapper(null);
+                return;
+            }
+
             wrapper.setPosition(new Vector3i(pos[0], pos[1], pos[2]));
             event.markForReEncode(true);
+            spoofedPacketCount.increment();
 
             logSpoofedEvent(user, "EFFECT " + wrapper.getType() + " origin masked");
         } catch (Exception e) {
+            event.setLastUsedWrapper(null);
             event.markForReEncode(false);
             plugin.getLogger().fine("[ASC] GlobalSoundCoordInterceptor EFFECT skipped: " + e.getMessage());
         }
@@ -119,7 +151,10 @@ public final class GlobalSoundCoordInterceptor extends PacketListenerAbstract {
         try {
             WrapperPlayServerSoundEffect wrapper = new WrapperPlayServerSoundEffect(event);
             Sound sound = wrapper.getSound();
-            if (!isThunderSound(sound)) return;
+            if (!isThunderSound(sound)) {
+                event.setLastUsedWrapper(null);
+                return;
+            }
 
             User user = event.getUser();
             UUID uuid = user != null ? user.getUUID() : null;
@@ -127,12 +162,20 @@ public final class GlobalSoundCoordInterceptor extends PacketListenerAbstract {
             Vector3d origin = wrapper.getPosition();
             int maxDist = cfg.getThunderMaxUnspoofedDistance();
             if (origin != null && !exceedsHorizontalDistance(origin.getX(), origin.getZ(), pos[0], pos[2], maxDist)) {
+                event.setLastUsedWrapper(null);
                 return;
             }
 
+            // PacketEvents WrapperPlayServerSoundEffect uses block-space Vector3d and multiplies by 8.0F on write.
             wrapper.setPosition(new Vector3d(pos[0], pos[1], pos[2]));
+            // Randomize sound seed and pitch within vanilla thunder range [0.8, 1.0] to defeat cross-account strike fingerprinting.
+            ThreadLocalRandom rng = ThreadLocalRandom.current();
+            wrapper.setSeed(rng.nextLong());
+            wrapper.setPitch(0.8f + rng.nextFloat() * 0.2f);
             event.markForReEncode(true);
+            spoofedPacketCount.increment();
         } catch (Exception e) {
+            event.setLastUsedWrapper(null);
             event.markForReEncode(false);
             plugin.getLogger().fine("[ASC] GlobalSoundCoordInterceptor SOUND_EFFECT skipped: " + e.getMessage());
         }
@@ -157,7 +200,7 @@ public final class GlobalSoundCoordInterceptor extends PacketListenerAbstract {
         }
     }
 
-    static boolean isGlobalCoordEffect(int effectType) {
+    public static boolean isGlobalCoordEffect(int effectType) {
         return effectType == EFFECT_WITHER_SPAWN
                 || effectType == EFFECT_ENDER_DRAGON_DEATH
                 || effectType == EFFECT_END_PORTAL_OPEN;
@@ -168,20 +211,27 @@ public final class GlobalSoundCoordInterceptor extends PacketListenerAbstract {
         return isThunderSoundKey(sound.getSoundId().getKey());
     }
 
-    static boolean isThunderSoundKey(String key) {
+    public static boolean isThunderSoundKey(String key) {
         if (key == null) return false;
         String lower = key.toLowerCase(Locale.ROOT);
         int colon = lower.indexOf(':');
         if (colon >= 0) lower = lower.substring(colon + 1);
         return lower.equals("entity.lightning_bolt.thunder")
                 || lower.equals("entity.lightning.thunder")
-                || lower.equals("item.trident.thunder");
+                || lower.equals("item.trident.thunder")
+                || lower.equals("event.raid.horn");
     }
 
-    static boolean exceedsHorizontalDistance(double x1, double z1, double x2, double z2, int maxDist) {
+    public static boolean exceedsHorizontalDistance(double x1, double z1, double x2, double z2, int maxDist) {
         double dx = x1 - x2;
         double dz = z1 - z2;
         double limit = Math.max(0, maxDist);
         return (dx * dx + dz * dz) > (limit * limit);
+    }
+
+    public static boolean shouldSpoofDistantThunder(String soundKey, double originX, double originZ,
+                                                    double playerX, double playerZ, int maxDist) {
+        return isThunderSoundKey(soundKey)
+                && exceedsHorizontalDistance(originX, originZ, playerX, playerZ, maxDist);
     }
 }

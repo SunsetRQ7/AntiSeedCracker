@@ -34,4 +34,19 @@ final class GlobalSoundCoordInterceptorTest {
         assertTrue(GlobalSoundCoordInterceptor.exceedsHorizontalDistance(0, 0, 129, 0, 128));
         assertTrue(GlobalSoundCoordInterceptor.exceedsHorizontalDistance(10000, -5000, 0, 0, 128));
     }
+
+    @Test
+    void masksDistantRaidHornWhilePreservingLocalVillageAudibility() {
+        assertTrue(GlobalSoundCoordInterceptor.shouldSpoofDistantThunder(
+                "minecraft:event.raid.horn", 5000.0, 5000.0, 0.0, 0.0, 128));
+        assertFalse(GlobalSoundCoordInterceptor.shouldSpoofDistantThunder(
+                "minecraft:event.raid.horn", 64.0, 64.0, 0.0, 0.0, 128));
+    }
+
+    @Test
+    void clampsExtremeCoordinatesBelowFixedPointOverflow() {
+        assertEquals(30_000_000, GlobalSoundCoordInterceptor.clampCoord(500_000_000));
+        assertEquals(-30_000_000, GlobalSoundCoordInterceptor.clampCoord(-500_000_000));
+        assertEquals(1234, GlobalSoundCoordInterceptor.clampCoord(1234));
+    }
 }

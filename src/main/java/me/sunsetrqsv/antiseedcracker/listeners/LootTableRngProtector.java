@@ -12,7 +12,7 @@ import org.bukkit.inventory.ItemStack;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
-import java.util.concurrent.ThreadLocalRandom;
+import java.security.SecureRandom;
 
 /**
  * Shuffles generated loot order to defeat loot-table RNG seed crackers without altering any item
@@ -21,6 +21,8 @@ import java.util.concurrent.ThreadLocalRandom;
  * drops via {@link BlockDispenseLootEvent}.
  */
 public final class LootTableRngProtector implements Listener {
+
+    private static final ThreadLocal<SecureRandom> RNG = ThreadLocal.withInitial(SecureRandom::new);
 
     private final AntiSeedCrackerPlugin plugin;
 
@@ -38,10 +40,10 @@ public final class LootTableRngProtector implements Listener {
         if (loot == null || loot.size() <= 1) return;
 
         try {
-            Collections.shuffle(loot, ThreadLocalRandom.current());
+            Collections.shuffle(loot, RNG.get());
         } catch (UnsupportedOperationException ignored) {
             List<ItemStack> mutable = new ArrayList<>(loot);
-            Collections.shuffle(mutable, ThreadLocalRandom.current());
+            Collections.shuffle(mutable, RNG.get());
             event.setLoot(mutable);
         }
     }
@@ -54,10 +56,10 @@ public final class LootTableRngProtector implements Listener {
         if (loot == null || loot.size() <= 1) return;
 
         try {
-            Collections.shuffle(loot, ThreadLocalRandom.current());
+            Collections.shuffle(loot, RNG.get());
         } catch (UnsupportedOperationException ignored) {
             List<ItemStack> mutable = new ArrayList<>(loot);
-            Collections.shuffle(mutable, ThreadLocalRandom.current());
+            Collections.shuffle(mutable, RNG.get());
             event.setDispensedLoot(mutable);
         }
     }

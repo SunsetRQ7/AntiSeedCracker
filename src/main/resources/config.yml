@@ -32,17 +32,19 @@ config_auditor:
   run_on_startup: true
 
 structure_protection:
+  # Enabled by default for full parity with v3.x. Set to false if you want untouched vanilla End pillars.
   end_spikes:
-    enabled: false
+    enabled: true
     worlds:
       - world_the_end
-    modify_world: false
+    modify_world: true
 
+  # Enabled by default for full parity with v3.x. Set to false if you want untouched End City glass blocks.
   end_cities:
-    enabled: false
+    enabled: true
     worlds:
       - world_the_end
-    modify_world: false
+    modify_world: true
 
   spoof_locate_command:
     enabled: true
@@ -66,15 +68,16 @@ structure_recon_monitor:
   tracked_structures: []
 
 eye_of_ender_protection:
-  enabled: false
+  # Enabled by default for full parity with v3.x. Set to false if players should locate real strongholds via Eyes.
+  enabled: true
   worlds:
     - world
   fake_stronghold_min_distance: 800
   fake_stronghold_max_distance: 4000
 
 treasure_map_protection:
-  # Opt-in: scrambling buried treasure and cartographer explorer maps breaks normal vanilla map hunting.
-  enabled: false
+  # Enabled by default for full parity with v3.x. Set to false if players should use vanilla buried treasure/explorer maps.
+  enabled: true
   scrub_item_components: true
   scrub_merchant_offers: true
   scrub_entity_metadata: true

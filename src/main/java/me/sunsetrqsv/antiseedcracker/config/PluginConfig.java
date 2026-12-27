@@ -104,13 +104,13 @@ public final class PluginConfig {
         this.configAuditorEnabled   = cfg.getBoolean("config_auditor.enabled", true);
         this.configAuditorOnStartup = cfg.getBoolean("config_auditor.run_on_startup", true);
 
-        this.endSpikesEnabled     = cfg.getBoolean("structure_protection.end_spikes.enabled", false);
+        this.endSpikesEnabled     = cfg.getBoolean("structure_protection.end_spikes.enabled", true);
         this.endSpikeWorlds       = List.copyOf(cfg.getStringList("structure_protection.end_spikes.worlds"));
-        this.endSpikesModifyWorld = cfg.getBoolean("structure_protection.end_spikes.modify_world", false);
+        this.endSpikesModifyWorld = cfg.getBoolean("structure_protection.end_spikes.modify_world", true);
 
-        this.endCitiesEnabled     = cfg.getBoolean("structure_protection.end_cities.enabled", false);
+        this.endCitiesEnabled     = cfg.getBoolean("structure_protection.end_cities.enabled", true);
         this.endCityWorlds        = List.copyOf(cfg.getStringList("structure_protection.end_cities.worlds"));
-        this.endCitiesModifyWorld = cfg.getBoolean("structure_protection.end_cities.modify_world", false);
+        this.endCitiesModifyWorld = cfg.getBoolean("structure_protection.end_cities.modify_world", true);
 
         this.spoofLocateEnabled   = cfg.getBoolean("structure_protection.spoof_locate_command.enabled", true);
         this.spoofLocateMaxOffset = Math.max(100,
@@ -139,14 +139,14 @@ public final class PluginConfig {
                 ? DEFAULT_TRACKED_STRUCTURES
                 : List.copyOf(configuredStructures);
 
-        this.eyeOfEnderEnabled     = cfg.getBoolean("eye_of_ender_protection.enabled", false);
+        this.eyeOfEnderEnabled     = cfg.getBoolean("eye_of_ender_protection.enabled", true);
         this.eyeOfEnderWorlds      = List.copyOf(cfg.getStringList("eye_of_ender_protection.worlds"));
         this.fakeStrongholdMinDist = Math.max(100,
                 cfg.getInt("eye_of_ender_protection.fake_stronghold_min_distance", 800));
         this.fakeStrongholdMaxDist = Math.max(this.fakeStrongholdMinDist + 100,
                 cfg.getInt("eye_of_ender_protection.fake_stronghold_max_distance", 4000));
 
-        this.treasureMapProtectionEnabled    = cfg.getBoolean("treasure_map_protection.enabled", false);
+        this.treasureMapProtectionEnabled    = cfg.getBoolean("treasure_map_protection.enabled", true);
         this.treasureMapScrubItemComponents  = cfg.getBoolean("treasure_map_protection.scrub_item_components", true);
         this.treasureMapScrubMerchantOffers  = cfg.getBoolean("treasure_map_protection.scrub_merchant_offers", true);
         this.treasureMapScrubEntityMetadata  = cfg.getBoolean("treasure_map_protection.scrub_entity_metadata", true);

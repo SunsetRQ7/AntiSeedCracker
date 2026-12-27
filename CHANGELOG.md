@@ -1,3 +1,87 @@
+## [6.2.1] - 2026-12-27
+
+### Runtime Polish & Server-Admin UX
+- **v3.x default config parity**: Restored `end_spikes`, `end_cities`, `eye_of_ender_protection`, and `treasure_map_protection` defaults to `enabled: true` in `config.yml` and `PluginConfig` (matching v3.x expectations while keeping every v6.x protection active and clearly toggleable).
+- **Calm startup console output**: Consolidated `AntiSeedCrackerPlugin.runStartupAuditAsync()` from up to 5 separate `WARNING` lines into a single clean `INFO` summary line (`Config audit grade: X — run '/asc audit' for details.`), reserving `WARNING` strictly for an active Paper 26.4 `#14587` dual-randomizer bug.
+- **Immutable tab-completion list guard**: Wrapped `AsyncTabCompleteEvent.completions()` and `TabCompleteEvent.getCompletions()` filtering in `CommandProtectionListener` with `UnsupportedOperationException` fallback to a mutable `ArrayList` copy, preventing third-party command plugins from throwing on tab-complete.
+- **Anti-spam packet warning rate-limiting**: Added `AtomicBoolean` once-only warning guards to `LoginPacketInterceptor` and `RespawnPacketInterceptor` so unexpected protocol/proxy edge cases log at `WARNING` once and `FINE` thereafter.
+
+## [6.2.0] - 2026-12-27
+
+### Deep Adversarial Audit, Protocol & Gameplay-Preservation Hardening
+- **End Pillar Iron-Bar Cage Preservation (`EndSpikeProtector`)**: Preserves vanilla 3x3x3 `IRON_BARS` cages on guarded End pillars when shuffling heights, clears old cages cleanly before shaft edits, and teleports perched `EnderCrystal` entities *after* placing the new bedrock cap.
+- **Vanilla Eye of Ender Physics Preservation (`EyeOfEnderProtector`)**: Switched to Paper's 2-argument `EnderSignal.setTargetLocation(loc, false)` (`update = false`) so redirecting eyes never alters vanilla shatter probability or flight lifetime.
+- **Zero-Loss Async Audit Log Shutdown (`DatabaseManager`)**: Replaced interrupt-first shutdown with a poison-pill wakeup and cleared-interrupt drain so `FileChannel` NIO writes never fail with `ClosedByInterruptException` during server stop.
+- **Zero-Allocation Slime Spawn Blocking (`SlimeChunkObfuscator`)**: Switched from `CreatureSpawnEvent` to Paper's `PreCreatureSpawnEvent`, cancelling underground natural slime spawns (when opt-in enabled) before NMS entity allocation.
+- **Multi-Word Tab-Complete & Multi-Colon Normalization (`CommandProtectionListener`, `CommandUtil`)**: Blocked multi-word `extra_blocked_commands` (e.g. `mv info`) from leaking in both sync and async tab-complete suggestions, precompiled `MULTI_SPACE`, and hardened multi-colon namespace stripping via `lastIndexOf(':')`.
+- **Distant Raid Horn Protection & Fixed-Point Overflow Clamp (`GlobalSoundCoordInterceptor`, `PlayerSessionListener`)**: Masked distant `event.raid.horn` packets beyond `thunder_max_unspoofed_distance` (keeping local village raids 100% directional), clamped cached coordinates to `[-30_000_000, 30_000_000]` against PacketEvents `x*8` `int32` overflow, and synced cached coordinates on `PlayerChangedWorldEvent`.
+- **Zero-GC Recon Counters & Folia Region Guard (`StructureReconMonitor`)**: Eliminated 3 per-visit `AtomicInteger` allocations and added a `Bukkit.isOwnedByCurrentRegion(to)` guard before `Chunk.getStructures()`.
+- **Expanded Verification Suite**: Added `DatabaseManagerTest` (17 JUnit 5 suites total, 52 Java files) and new regression tests in `GlobalSoundCoordInterceptorTest`.
+
+## [6.1.0] - 2026-12-27
+
+### Red-Team Adversarial Audit & Protocol Bug Fixes
+- **Eliminated PacketEvents `2.15.1` Unconditional Re-Encode Trap (`GlobalSoundCoordInterceptor`, `EnchantmentPacketInterceptor`, `MapSeedInterceptor`, `LoginPacketInterceptor`, `RespawnPacketInterceptor`)**:
+  - PacketEvents `2.15.1` (`PacketWrapper.readEvent`) unconditionally sets `event.setLastUsedWrapper(this)`, causing full `ByteBuf` re-encoding on the Netty thread even when `reEncodeByDefault(false)` is configured and the packet was only inspected read-only.
+  - Explicitly clears `event.setLastUsedWrapper(null)` on every untouched early-return and exception path across all 5 packet interceptors, eliminating Netty CPU/GC churn on every non-thunder sound, non-global effect, non-enchanting window, and non-map item packet while preventing re-encode disconnects on unknown `26.4+` entity metadata.
+- **Closed Deep-Nesting `/locate` Fail-Open Bypass (`PlayerSessionListener`)**:
+  - `resolveLocateCommand` now fails closed when `CommandUtil.resolveExecuteTarget` returns `DEPTH_EXCEEDED_SENTINEL` (`>16` nested `/execute` / `/return run` layers), closing an asymmetric bypass where `/seed` failed closed while `/locate` fell through.
+- **Closed Sync `TabCompleteEvent` Buffer Leak (`CommandProtectionListener`)**:
+  - `onTabComplete` now inspects `event.getBuffer()` for blocked seed/wrapper/admin command prefixes identically to `onAsyncTabComplete`.
+- **Fixed Paper `26.4+` Omitted `slime-chunk-seed` False Negative (`WorldConfigAuditor`)**:
+  - On Paper `26.4+` servers (where `spigot.yml` is removed), omitting `entities.spawning.slime-chunk-seed` leaves vanilla `987234911` active; `WorldConfigAuditor` now flags `exposedPaperSlimeSeed = true` unless `slime-chunk-seed` is customized or `all-chunks-are-slime-chunks` is `true`.
+- **Fixed Post-Respawn Stale Sound Coordinate Cache (`PlayerSessionListener`)**:
+  - Hooked `PlayerPostRespawnEvent` to sync `GlobalSoundCoordInterceptor` immediately upon respawn so distant thunder and Wither/Dragon/Portal masks never fall back to pre-death coordinates.
+- **Hardened Custom-Radius Wither/Dragon/Portal Effect Masking (`GlobalSoundCoordInterceptor`)**:
+  - Masks `EFFECT` `1023`/`1028`/`1038` when `isGlobalEvent()` is true **or** horizontal distance exceeds `thunder_max_unspoofed_distance`, covering servers with `global_sound_events=false` and large custom `*-sound-radius` values.
+- **Post-Reload Online Player `xpSeed` Refresh (`EnchantmentRngProtector`, `AntiSeedCrackerPlugin`)**:
+  - `initOnlinePlayersRegionSafe()` now also randomizes `xpSeed` for already-online players after `/asc reload`.
+- **CSPRNG Loot-Order Shuffle (`LootTableRngProtector`)**:
+  - Upgraded Fisher-Yates loot-order shuffle from `ThreadLocalRandom` to `ThreadLocal<SecureRandom>`.
+
+## [6.0.0] - 2026-12-27
+
+### Added
+- **Public Developer API (`me.sunsetrqsv.antiseedcracker.api`)**:
+  - Registered `AntiSeedCrackerAPI` via Paper/Folia `ServicesManager` (`AntiSeedCrackerAPI.getService()`) with clean lifecycle registration/unregistration, exposing `verifyProtections()`, `verifyProtectionOutcomes()`, `inspectPlayer(UUID)`, `inspectPlayerByName(String)`, `getLastAuditReport()`, and live packet counters without coupling to plugin internals.
+  - Added exhaustive Java 25 `sealed interface ProtectionOutcome` (`Passed`, `NativeProtected`, `Warning`, `Failed`, `OptInDisabled`, `Unverified`) for pattern matching without `default` branches.
+  - Added Paper/Folia-safe custom events using **Java 25 Flexible Constructor Bodies (JEP 513)** pre-`super` validation: `ReconAlertEvent` (cancellable, fired synchronously on the owning region thread before alerting) and `ProtectionVerifiedEvent` (explicit `isAsync` support).
+- **Empirical Security Proof, Fuzzing & Concurrency Torture Suite (`src/test/java/.../security/`)**:
+  - `CryptoSecurityEmpiricalTest`: Proves Strict Avalanche Criterion (SAC), monobit uniformity, byte-lane Chi-Square, Bit Independence (BIC), 16,384-world collision resistance, cross-server key isolation, and exhaustive 65,536-input `maskEnchantSeed` uniformity.
+  - `CommandUtilFuzzTest`: Deterministic 3,600-case Brigadier fuzzer (1,600 bypass payloads, 1,600 benign Survival commands, 400 structural chaos / 16 KB ReDoS payloads).
+  - `StructureReconMonteCarloTest`: 2,000-trial Monte Carlo simulation verifying `<= 0.5%` combined benign FPR across Elytra highways, ocean boating, and End City raiding vs `>= 98%` TPR on multi-type SeedCrackerX hoppers.
+  - `ConcurrencyTortureTest`: 16-thread `ExecutorService` + `CyclicBarrier` multi-wave torture test hammering `SeedManager`, `StructureReconMonitor`, `GlobalSoundCoordInterceptor`, `EnchantmentPacketInterceptor`, and `DiagnosticReportGenerator` simultaneously with bitwise golden-value checks.
+  - `ApiContractTest`: Verifies sealed `ProtectionOutcome` exhaustive mapping and JEP 513 custom event contracts.
+- **Production GitHub Actions CI/CD & JaCoCo Java 25 Coverage**:
+  - Added `.github/workflows/ci.yml` (`actions/checkout@v7`, `actions/setup-java@v6` Temurin JDK 25 + Maven cache, `mvn -B clean verify`, JaCoCo coverage summary in `$GITHUB_STEP_SUMMARY`, and `actions/upload-artifact@v7`).
+  - Added `jacoco-maven-plugin` `0.8.16` (ASM `9.11.1`, full Java 25 classfile v69 support) with Surefire `@{argLine}` late evaluation.
+  - Hardened `maven-compiler-plugin` `3.16.0` with `<parameters>true</parameters>` and `-Xlint:all,-processing,-serial,-missing-explicit-ctor,-this-escape` + `-Xdiags:verbose`.
+- **Principal Engineering Documentation**:
+  - Added `ARCHITECTURE.md` (Mermaid module graph, Folia/Paper/Netty thread-ownership matrix, Public API Java 25 examples) and `THREAT_MODEL.md` (formal STRIDE analysis, MC `26.3`-`26.4.1` modular `worldgen/material_rule` bedrock boundaries, and empirical proof matrix).
+
+## [5.5.0] - 2026-12-27
+
+### Added
+- **Evidence-Backed Live Runtime Verifier (`/asc verify`, `ProtectionVerifier`)**:
+  - Executes 8 pure in-memory, non-destructive `<5ms` runtime probes against the live plugin modules and reports honest states (`PASS`, `NATIVE`, `WARNING`, `FAIL`, `OPT-IN`, `UNVERIFIED`) instead of config-boolean theater.
+  - Verifies MC `26.4+` native `hashedSeed` removal (`NATIVE`) vs live PacketEvents + HMAC dimension-group parity (`26.1`-`26.3`), live Brigadier bypass payloads (`execute positioned ~~~ run seed`, `execute if score @s run matches 0 run seed`) + benign non-regression, Netty property-3 SGA enchantment mask, distant vs local thunder filtering, honest `OPT-IN` Explorer Map Scrubber state, Recon 2.0 calibration proof, and cached Paper `#14587` worldgen audit.
+- **Privacy-Sanitized, XSS-Proof Diagnostic Bundle (`/asc report`, `DiagnosticReportGenerator`)**:
+  - Generates a self-contained HTML + JSON diagnostic bundle under `plugins/AntiSeedCracker/reports/` safe to attach to public GitHub issues.
+  - Strict allowlist-only DTO: NEVER emits world seeds, `hashedSeed`, `secret.key`, server IPs, OS usernames/paths, player PII/coordinates, full plugin lists, or raw audit logs.
+  - Zero-JS static HTML with strict `Content-Security-Policy` (`default-src 'none'`), mandatory HTML entity escaping, Unicode BiDi override stripping, atomic writes, symlink rejection, single-flight lock, cooldowns, and 10-bundle rotation cap.
+- **Explainable Recon Intelligence 2.0 + `/asc inspect <PlayerName>` (`StructureReconMonitor`)**:
+  - Strictly **alert-only** (never auto-bans or kicks). Computes dual SeedCrackerX liftable (`B_lift/40`) and regular (`B_reg/32`) bit accumulators, Shannon placement entropy, canonical variant collapsing (`village_*`, `shipwreck_beached`, `ocean_ruin_*`), path straightness (`S`), **rotation-invariant circular heading entropy** (`H_tilde`), temporal discovery rate (`lambda`), and navigation/teleport discounts into transparent `NORMAL`, `ELEVATED`, and `SUSPICIOUS` tiers.
+  - Folia cross-region safe `/asc inspect <player>` backed by bounded, zero-Bukkit-reference snapshots (`128` max offline cache, `15m` TTL).
+- **Bedrock `material_rule` / `noise_settings` Datapack Audit (`WorldConfigAuditor`)**:
+  - Scans `<level-name>/datapacks/` (folders and `.zip` archives) for bedrock worldgen overrides that defeat `Nether_Bedrock_Cracker` / `Bedrock Seedcracker (26.3+)`.
+- **Granular Permissions**: Added `antiseedcracker.admin.verify`, `antiseedcracker.admin.report`, and `antiseedcracker.admin.inspect` (automatically granted under `antiseedcracker.admin`).
+
+### Security & Compiler Fixes
+- **Cross-Account Thunder Strike Anti-Fingerprinting (`GlobalSoundCoordInterceptor`)**: Randomizes `SOUND_EFFECT` packet `seed` and `pitch` (within vanilla `[0.8, 1.0]`) when masking distant thunder (`>128m`), stopping multi-account timing/seed correlation while preserving natural audio.
+- **Zero JDK 25 Compiler Warnings (`StructureReconMonitor`)**: Replaced deprecated `PlayerTeleportEvent.TeleportCause.CHORUS_FRUIT` (marked for removal since Paper 1.21.5) with `TeleportCause.CONSUMABLE_EFFECT`.
+- **Stricter Paper `#14587` Grading (`WorldConfigAuditor`)**: Dual auto-randomizer bug with `0` generated `feature-seeds.features` now reports `FAIL` in `/asc verify` and caps audit grade at `B` until resolved.
+- **Unit Tests**: Added `ProtectionVerifierTest` and `DiagnosticReportGeneratorTest` and expanded `WorldConfigAuditorTest` and `StructureReconMonitorTest`.
+
 ## [5.4.0] - 2026-12-27
 
 ### Added

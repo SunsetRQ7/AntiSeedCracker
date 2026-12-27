@@ -1,5 +1,6 @@
 package me.sunsetrqsv.antiseedcracker.listeners;
 
+import com.destroystokyo.paper.event.player.PlayerPostRespawnEvent;
 import me.sunsetrqsv.antiseedcracker.AntiSeedCrackerPlugin;
 import me.sunsetrqsv.antiseedcracker.database.DatabaseManager;
 import me.sunsetrqsv.antiseedcracker.util.CommandUtil;
@@ -11,6 +12,7 @@ import org.bukkit.event.EventHandler;
 import org.bukkit.event.EventPriority;
 import org.bukkit.event.HandlerList;
 import org.bukkit.event.Listener;
+import org.bukkit.event.player.PlayerChangedWorldEvent;
 import org.bukkit.event.player.PlayerCommandPreprocessEvent;
 import org.bukkit.event.player.PlayerJoinEvent;
 import org.bukkit.event.player.PlayerKickEvent;
@@ -47,6 +49,16 @@ public final class PlayerSessionListener implements Listener {
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
     public void onPlayerTeleport(PlayerTeleportEvent event) {
         syncCachedPosition(event.getPlayer(), event.getTo());
+    }
+
+    @EventHandler(priority = EventPriority.MONITOR)
+    public void onPlayerPostRespawn(PlayerPostRespawnEvent event) {
+        syncCachedPosition(event.getPlayer(), event.getRespawnedLocation());
+    }
+
+    @EventHandler(priority = EventPriority.MONITOR)
+    public void onPlayerChangedWorld(PlayerChangedWorldEvent event) {
+        syncCachedPosition(event.getPlayer(), event.getPlayer().getLocation());
     }
 
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
@@ -172,9 +184,11 @@ public final class PlayerSessionListener implements Listener {
         }
         if (CommandUtil.isWrapperCommand(normalized)) {
             String effective = CommandUtil.resolveExecuteTarget(normalized);
-            if (effective != null
-                    && !CommandUtil.DEPTH_EXCEEDED_SENTINEL.equals(effective)
-                    && LOCATE_PATTERN.matcher("/" + effective).matches()) {
+            if (CommandUtil.DEPTH_EXCEEDED_SENTINEL.equals(effective)) {
+                // Fail-closed: deeply nested /execute chains cannot bypass /locate spoofing.
+                return "locate structure minecraft:stronghold";
+            }
+            if (effective != null && LOCATE_PATTERN.matcher("/" + effective).matches()) {
                 return effective;
             }
         }

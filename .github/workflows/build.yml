@@ -1,22 +1,29 @@
-name: Build
+name: Build & Verify
 
 on:
   push:
-    branches: [main]
+    branches: [ main ]
   pull_request:
-    branches: [main]
+    branches: [ main ]
+  workflow_dispatch:
 
 permissions:
   contents: read
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   build:
+    name: Build, Security Suite & JaCoCo (Java 25)
     runs-on: ubuntu-latest
 
     steps:
-      - uses: actions/checkout@v7
+      - name: Checkout repository
+        uses: actions/checkout@v6
 
-      - name: Set up JDK 25
+      - name: Set up Temurin JDK 25 & Maven cache
         uses: actions/setup-java@v6
         with:
           java-version: '25'
@@ -24,11 +31,38 @@ jobs:
           cache: maven
           problem-matcher: true
 
-      - name: Test & Package with Maven
-        run: mvn -B clean test package
+      - name: Test, Verify & Package with Maven
+        run: mvn -B clean verify
 
-      - name: Upload artifact
-        uses: actions/upload-artifact@v4
+      - name: Publish JaCoCo coverage summary
+        if: always()
+        run: |
+          {
+            echo "### AntiSeedCracker CI Verification Summary"
+            echo ""
+            if [ -f target/site/jacoco/jacoco.csv ]; then
+              awk -F',' '
+                NR>1 {
+                  inst_missed+=$4; inst_cov+=$5
+                  br_missed+=$6;   br_cov+=$7
+                  line_missed+=$8; line_cov+=$9
+                }
+                END {
+                  inst_tot = inst_missed + inst_cov
+                  br_tot   = br_missed + br_cov
+                  line_tot = line_missed + line_cov
+                  printf "| Metric | Covered | Missed | Coverage |\n"
+                  printf "| :--- | ---: | ---: | ---: |\n"
+                  if (inst_tot > 0) printf "| Instructions | %d | %d | **%.2f%%** |\n", inst_cov, inst_missed, (inst_cov*100.0/inst_tot)
+                  if (br_tot > 0)   printf "| Branches | %d | %d | **%.2f%%** |\n", br_cov, br_missed, (br_cov*100.0/br_tot)
+                  if (line_tot > 0) printf "| Lines | %d | %d | **%.2f%%** |\n", line_cov, line_missed, (line_cov*100.0/line_tot)
+                }
+              ' target/site/jacoco/jacoco.csv
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload shaded JAR
+        uses: actions/upload-artifact@v7
         with:
           name: AntiSeedCracker-${{ github.sha }}
           path: target/AntiSeedCracker-*.jar

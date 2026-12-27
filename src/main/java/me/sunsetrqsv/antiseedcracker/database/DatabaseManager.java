@@ -31,6 +31,7 @@ public final class DatabaseManager {
     private static final DateTimeFormatter DATE_FMT  = DateTimeFormatter.ISO_LOCAL_DATE;
     private static final String            SEP       = "\t";
     private static final int               QUEUE_CAP = 4_000;
+    private static final Runnable          SHUTDOWN_WAKEUP = () -> {};
 
     public record AuditRecord(long timestampMs, String eventType, String playerName,
                               String worldName, String detail) {}
@@ -62,7 +63,11 @@ public final class DatabaseManager {
         Thread t = writerThread;
         writerThread = null;
         if (t != null) {
-            t.interrupt();
+            // Wake the writer cleanly via poison pill so in-flight FileChannel NIO writes are not
+            // aborted with ClosedByInterruptException; fall back to interrupt only if the queue is full.
+            if (!writeQueue.offer(SHUTDOWN_WAKEUP)) {
+                t.interrupt();
+            }
             try {
                 t.join(5_000);
             } catch (InterruptedException e) {
@@ -196,12 +201,14 @@ public final class DatabaseManager {
                         }
                         flushCurrentWriter();
                     } catch (InterruptedException e) {
-                        Thread.currentThread().interrupt();
+                        // Keep interrupt flag cleared while draining remaining NIO FileChannel writes
+                        // so ClosedByInterruptException cannot drop buffered shutdown audit records.
                         Runnable remaining;
                         while ((remaining = writeQueue.poll()) != null) {
                             remaining.run();
                         }
                         flushCurrentWriter();
+                        Thread.currentThread().interrupt();
                         break;
                     }
                 }

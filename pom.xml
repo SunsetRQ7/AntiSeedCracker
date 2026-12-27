@@ -6,15 +6,16 @@
 
     <groupId>me.sunsetrqsv</groupId>
     <artifactId>AntiSeedCracker</artifactId>
-    <version>5.4.0</version>
+    <version>6.2.1</version>
     <packaging>jar</packaging>
 
     <name>AntiSeedCracker</name>
-    <description>Stealth seed protection and worldgen auditor for Paper, Purpur, and Folia 26.1-26.4.1</description>
+    <description>Stealth seed protection, live runtime verifier, public developer API, and empirical security suite for Paper, Purpur, and Folia 26.1-26.4.1</description>
 
     <properties>
         <maven.compiler.release>25</maven.compiler.release>
         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
+        <surefireArgLine></surefireArgLine>
     </properties>
 
     <repositories>
@@ -81,8 +82,13 @@
                 <version>3.16.0</version>
                 <configuration>
                     <release>25</release>
+                    <parameters>true</parameters>
                     <debug>true</debug>
                     <debuglevel>lines,source</debuglevel>
+                    <compilerArgs>
+                        <arg>-Xlint:all,-processing,-serial,-missing-explicit-ctor,-this-escape</arg>
+                        <arg>-Xdiags:verbose</arg>
+                    </compilerArgs>
                 </configuration>
             </plugin>
 
@@ -90,6 +96,32 @@
                 <groupId>org.apache.maven.plugins</groupId>
                 <artifactId>maven-surefire-plugin</artifactId>
                 <version>3.6.1</version>
+                <configuration>
+                    <argLine>@{argLine} ${surefireArgLine}</argLine>
+                    <forkCount>1</forkCount>
+                    <reuseForks>true</reuseForks>
+                </configuration>
+            </plugin>
+
+            <plugin>
+                <groupId>org.jacoco</groupId>
+                <artifactId>jacoco-maven-plugin</artifactId>
+                <version>0.8.16</version>
+                <executions>
+                    <execution>
+                        <id>prepare-agent</id>
+                        <goals>
+                            <goal>prepare-agent</goal>
+                        </goals>
+                    </execution>
+                    <execution>
+                        <id>report</id>
+                        <phase>verify</phase>
+                        <goals>
+                            <goal>report</goal>
+                        </goals>
+                    </execution>
+                </executions>
             </plugin>
 
             <plugin>

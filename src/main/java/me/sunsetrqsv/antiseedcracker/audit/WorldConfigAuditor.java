@@ -6,25 +6,34 @@ import org.bukkit.configuration.file.YamlConfiguration;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.security.SecureRandom;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.Enumeration;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Properties;
+import java.util.stream.Stream;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipFile;
 
 /**
  * Read-only worldgen and ESP configuration auditor across Paper 26.1-26.4.1:
  * inspects {@code spigot.yml}, {@code config/paper-world-defaults.yml},
  * {@code config/paper-global.yml} (item obfuscation, oversized-item-component sanitizer bypasses,
  * and {@code lodestone_tracker} compass-coordinate exposure), per-dimension {@code paper-world.yml}
- * files, and {@code server.properties} ({@code level-seed} entropy).
+ * files, {@code server.properties} ({@code level-seed} entropy), and world datapacks for
+ * bedrock {@code worldgen/material_rule} (26.3+) / {@code worldgen/noise_settings} (<=26.2) overrides.
  */
 public final class WorldConfigAuditor {
 
     private static final long VANILLA_SLIME_CHUNK_SEED = 987234911L;
     private static final long MIN_STRONG_NUMERIC_SEED  = 1_000_000_000L;
+    private static final int  MAX_DATAPACK_SCAN_ITEMS  = 256;
 
     private static final Map<String, Object> VANILLA_SPIGOT_SALTS     = buildVanillaSpigotSalts();
     private static final List<String>        PAPER_264_STRUCTURE_SETS = List.of(
@@ -96,7 +105,8 @@ public final class WorldConfigAuditor {
             int featureSeedsInWorldCount,
             boolean paperItemObfuscationEnabled,
             boolean paperSanitizerBypassRisk,
-            boolean paperLodestoneUnobfuscated
+            boolean paperLodestoneUnobfuscated,
+            boolean bedrockDatapackDetected
     ) {
         public boolean structuresHardened() {
             return paperStructureSeedsRandom
@@ -114,7 +124,7 @@ public final class WorldConfigAuditor {
                     && !paperDualRandomBugRisk && !weakStringLevelSeed && !exposedPaperSlimeSeed) {
                 return "A+";
             }
-            if (structOk && paperFeatureSeedsRandom) {
+            if (structOk && paperFeatureSeedsRandom && !paperDualRandomBugRisk) {
                 return "A";
             }
             if (structOk || randomizedSpigotSalts >= (totalSpigotSalts * 3 / 4) || paperFeatureSeedsRandom) {
@@ -176,9 +186,15 @@ public final class WorldConfigAuditor {
             paperAntiXrayEnabled      = paper.getBoolean("anticheat.anti-xray.enabled", false);
             paperAntiXrayEngineMode   = paper.getInt("anticheat.anti-xray.engine-mode", 1);
 
-            if (paper.contains("entities.spawning.slime-chunk-seed")) {
-                long slimeSeed = paper.getLong("entities.spawning.slime-chunk-seed", VANILLA_SLIME_CHUNK_SEED);
-                exposedPaperSlimeSeed = (slimeSeed == VANILLA_SLIME_CHUNK_SEED);
+            boolean allChunksSlime = paper.getBoolean("entities.spawning.all-chunks-are-slime-chunks", false);
+            if (!allChunksSlime) {
+                if (paper.contains("entities.spawning.slime-chunk-seed")) {
+                    long slimeSeed = paper.getLong("entities.spawning.slime-chunk-seed", VANILLA_SLIME_CHUNK_SEED);
+                    exposedPaperSlimeSeed = (slimeSeed == VANILLA_SLIME_CHUNK_SEED);
+                } else if (!spigotFound) {
+                    // Paper 26.4+ removed spigot.yml; omitting slime-chunk-seed leaves vanilla 987234911 active.
+                    exposedPaperSlimeSeed = true;
+                }
             }
         }
 
@@ -195,7 +211,7 @@ public final class WorldConfigAuditor {
             List<String> dontObfuscate = global.getStringList(
                     "anticheat.obfuscation.items.all-models.dont-obfuscate");
             for (String entry : dontObfuscate) {
-                if (entry != null && entry.toLowerCase(java.util.Locale.ROOT).contains("lodestone_tracker")) {
+                if (entry != null && entry.toLowerCase(Locale.ROOT).contains("lodestone_tracker")) {
                     paperLodestoneUnobfuscated = true;
                     break;
                 }
@@ -211,6 +227,7 @@ public final class WorldConfigAuditor {
         boolean dualBugRisk = paperStructureSeedsAutoFlag
                 && paperFeatureSeedsRandom
                 && featureSeedsInWorldCount == 0;
+        boolean bedrockDatapack = detectBedrockOverrideDatapack(serverRoot, levelName);
 
         return new AuditReport(
                 spigotFound,
@@ -228,8 +245,70 @@ public final class WorldConfigAuditor {
                 featureSeedsInWorldCount,
                 paperItemObfuscationEnabled,
                 paperSanitizerBypassRisk,
-                paperLodestoneUnobfuscated
+                paperLodestoneUnobfuscated,
+                bedrockDatapack
         );
+    }
+
+    /**
+     * Inspects {@code <level-name>/datapacks/} (both unpacked folders and {@code .zip} archives)
+     * for bedrock surface-rule overrides under {@code data/minecraft/worldgen/material_rule/}
+     * (MC 26.3+) or {@code data/minecraft/worldgen/noise_settings/} (MC <=26.2).
+     * Paper's {@code structure-seeds} and {@code feature-seeds} do NOT randomize bedrock patterns.
+     */
+    static boolean detectBedrockOverrideDatapack(File serverRoot, String levelName) {
+        File datapacksDir = new File(new File(serverRoot, levelName), "datapacks");
+        if (!datapacksDir.isDirectory()) return false;
+
+        File[] entries = datapacksDir.listFiles();
+        if (entries == null) return false;
+
+        int scanned = 0;
+        for (File entry : entries) {
+            if (++scanned > MAX_DATAPACK_SCAN_ITEMS) break;
+            if (entry.isDirectory()) {
+                if (directoryContainsBedrockRule(entry.toPath())) return true;
+            } else if (entry.isFile() && entry.getName().toLowerCase(Locale.ROOT).endsWith(".zip")) {
+                if (zipContainsBedrockRule(entry)) return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean directoryContainsBedrockRule(Path datapackDir) {
+        Path dataDir = datapackDir.resolve("data");
+        if (!Files.isDirectory(dataDir)) return false;
+        try (Stream<Path> walk = Files.walk(dataDir, 6)) {
+            return walk.limit(MAX_DATAPACK_SCAN_ITEMS)
+                    .filter(Files::isRegularFile)
+                    .map(p -> datapackDir.relativize(p).toString().replace('\\', '/'))
+                    .anyMatch(WorldConfigAuditor::isBedrockWorldgenRulePath);
+        } catch (IOException ignored) {
+            return false;
+        }
+    }
+
+    private static boolean zipContainsBedrockRule(File zipFile) {
+        try (ZipFile zf = new ZipFile(zipFile)) {
+            Enumeration<? extends ZipEntry> entries = zf.entries();
+            int count = 0;
+            while (entries.hasMoreElements() && ++count <= MAX_DATAPACK_SCAN_ITEMS * 4) {
+                ZipEntry ze = entries.nextElement();
+                if (!ze.isDirectory() && isBedrockWorldgenRulePath(ze.getName())) {
+                    return true;
+                }
+            }
+        } catch (IOException ignored) {
+            return false;
+        }
+        return false;
+    }
+
+    static boolean isBedrockWorldgenRulePath(String normalizedPath) {
+        if (normalizedPath == null) return false;
+        String p = normalizedPath.toLowerCase(Locale.ROOT);
+        if (!p.startsWith("data/") || !p.endsWith(".json")) return false;
+        return p.contains("/worldgen/material_rule/") || p.contains("/worldgen/noise_settings/");
     }
 
     /**
@@ -305,7 +384,7 @@ public final class WorldConfigAuditor {
      * Flags low-entropy {@code level-seed} values: non-numeric strings (collapsed from 64-bit to
      * 32-bit via {@link String#hashCode()}) and trivial short numeric seeds ({@code |n| < 1e9}).
      */
-    static boolean isWeakLevelSeed(String levelSeed) {
+    public static boolean isWeakLevelSeed(String levelSeed) {
         if (levelSeed == null) return false;
         String trimmed = levelSeed.trim();
         if (trimmed.isEmpty()) return false;

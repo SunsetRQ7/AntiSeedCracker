@@ -77,4 +77,31 @@ final class ConfigMigratorTest {
                 Logger.getAnonymousLogger());
         assertFalse(secondRun);
     }
+
+    @Test
+    void bundledDefaultConfigMatchesLegacyParityAndV6Protections() throws Exception {
+        try (var stream = getClass().getClassLoader().getResourceAsStream("config.yml")) {
+            assertNotNull(stream, "Bundled config.yml must be on test classpath");
+            YamlConfiguration yaml = YamlConfiguration.loadConfiguration(
+                    new java.io.InputStreamReader(stream, StandardCharsets.UTF_8));
+            PluginConfig cfg = new PluginConfig(yaml);
+
+            assertEquals(ConfigMigrator.CURRENT_VERSION, yaml.getInt("config_version"));
+            assertTrue(cfg.isStealthMode());
+            assertTrue(cfg.isInterceptLogin());
+            assertTrue(cfg.isInterceptRespawn());
+            assertTrue(cfg.isSpoofGlobalSounds());
+            assertTrue(cfg.isSpoofDistantThunder());
+            assertTrue(cfg.isEnchantmentRngEnabled());
+            assertTrue(cfg.isLootRngEnabled());
+            assertTrue(cfg.isEndSpikesEnabled());
+            assertTrue(cfg.isEndSpikesModifyWorld());
+            assertTrue(cfg.isEndCitiesEnabled());
+            assertTrue(cfg.isEndCitiesModifyWorld());
+            assertTrue(cfg.isEyeOfEnderEnabled());
+            assertTrue(cfg.isTreasureMapProtectionEnabled());
+            assertFalse(cfg.isSlimeChunkObfuscationEnabled());
+            assertEquals("gQUW81Bf", cfg.getModrinthProjectId());
+        }
+    }
 }

@@ -38,10 +38,14 @@ public final class EnchantmentRngProtector implements Listener {
         this.plugin = plugin;
     }
 
+    public void initPlayer(Player player) {
+        if (player == null || !plugin.getPluginConfig().isEnchantmentRngEnabled()) return;
+        player.setEnchantmentSeed(RNG.get().nextInt());
+    }
+
     @EventHandler(priority = EventPriority.HIGHEST)
     public void onPlayerJoin(PlayerJoinEvent event) {
-        if (!plugin.getPluginConfig().isEnchantmentRngEnabled()) return;
-        event.getPlayer().setEnchantmentSeed(RNG.get().nextInt());
+        initPlayer(event.getPlayer());
     }
 
     @EventHandler(priority = EventPriority.HIGHEST)

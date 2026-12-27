@@ -6,6 +6,7 @@ import org.bukkit.event.EventHandler;
 import org.bukkit.event.EventPriority;
 import org.bukkit.event.HandlerList;
 import org.bukkit.event.Listener;
+import com.destroystokyo.paper.event.entity.PreCreatureSpawnEvent;
 import org.bukkit.event.entity.CreatureSpawnEvent;
 
 /**
@@ -23,13 +24,14 @@ public final class SlimeChunkObfuscator implements Listener {
     }
 
     @EventHandler(priority = EventPriority.HIGH, ignoreCancelled = true)
-    public void onSlimeSpawn(CreatureSpawnEvent event) {
+    public void onSlimePreSpawn(PreCreatureSpawnEvent event) {
         if (!plugin.getPluginConfig().isSlimeChunkObfuscationEnabled()) return;
-        if (event.getEntityType() != EntityType.SLIME) return;
-        if (event.getSpawnReason() != CreatureSpawnEvent.SpawnReason.NATURAL) return;
-        if (event.getLocation().getBlockY() >= SLIME_CHUNK_MAX_Y) return;
-        if (!plugin.getPluginConfig().getSlimeChunkObfuscationWorlds()
-                .contains(event.getEntity().getWorld().getName())) return;
+        if (event.getType() != EntityType.SLIME) return;
+        if (event.getReason() != CreatureSpawnEvent.SpawnReason.NATURAL) return;
+        var loc = event.getSpawnLocation();
+        if (loc.getBlockY() >= SLIME_CHUNK_MAX_Y) return;
+        if (loc.getWorld() == null || !plugin.getPluginConfig().getSlimeChunkObfuscationWorlds()
+                .contains(loc.getWorld().getName())) return;
 
         event.setCancelled(true);
     }

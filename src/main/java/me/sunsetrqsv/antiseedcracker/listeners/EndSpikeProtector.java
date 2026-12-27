@@ -23,7 +23,9 @@ import org.bukkit.event.entity.EntityPlaceEvent;
 import org.bukkit.event.world.WorldLoadEvent;
 import org.bukkit.persistence.PersistentDataType;
 
+import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.List;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
@@ -103,6 +105,19 @@ public final class EndSpikeProtector implements Listener {
                 .get(modifiedKey, PersistentDataType.BOOLEAN));
         if (alreadyModified) return;
 
+        DragonBattle battle = world.getEnderDragonBattle();
+        RespawnPhase phase = (battle == null) ? null : battle.getRespawnPhase();
+        if (phase == RespawnPhase.START
+                || phase == RespawnPhase.PREPARING_TO_SUMMON_PILLARS
+                || phase == RespawnPhase.SUMMONING_PILLARS
+                || phase == RespawnPhase.SUMMONING_DRAGON) {
+            UUID worldUid = world.getUID();
+            if (pollingWorlds.add(worldUid)) {
+                schedulePollForRespawnEnd(worldUid, 0);
+            }
+            return;
+        }
+
         int[] targetHeights = Arrays.copyOf(VANILLA_HEIGHTS, VANILLA_HEIGHTS.length);
         ThreadLocalRandom rng = ThreadLocalRandom.current();
         for (int i = targetHeights.length - 1; i > 0; i--) {
@@ -154,32 +169,43 @@ public final class EndSpikeProtector implements Listener {
         if (oldY == newHeight) return true;
 
         int radius = measureObsidianRadius(world, centerX, oldY - 1, centerZ);
+        boolean hadCage = hasIronBarCage(world, centerX, oldY, centerZ);
 
         Location oldCapCenter = new Location(world, centerX + 0.5, oldY + 1.0, centerZ + 0.5);
+        List<EnderCrystal> crystals = new ArrayList<>();
         for (Entity entity : world.getNearbyEntities(oldCapCenter, 1.5, 2.0, 1.5)) {
             if (entity instanceof EnderCrystal crystal) {
-                crystal.teleportAsync(new Location(world, centerX + 0.5, newHeight + 1.0, centerZ + 0.5));
+                crystals.add(crystal);
             }
         }
 
-        world.getBlockAt(centerX, oldY, centerZ).setType(Material.OBSIDIAN, false);
-        Block aboveOld = world.getBlockAt(centerX, oldY + 1, centerZ);
-        if (aboveOld.getType() == Material.FIRE) {
-            aboveOld.setType(Material.AIR, false);
+        // Clear any old iron-bar cage and fire above oldY before modifying the shaft.
+        for (int y = oldY + 1; y <= Math.min(CAP_MAX + 5, oldY + 4); y++) {
+            clearPillarLayer(world, centerX, y, centerZ, radius + 1);
         }
+        world.getBlockAt(centerX, oldY, centerZ).setType(Material.OBSIDIAN, false);
 
         if (newHeight > oldY) {
             for (int y = oldY; y < newHeight; y++) {
                 fillObsidianDisk(world, centerX, y, centerZ, radius);
             }
         } else {
-            int trimTop = Math.min(CAP_MAX + 5, oldY + 4);
-            for (int y = newHeight + 1; y <= trimTop; y++) {
+            for (int y = newHeight + 1; y <= oldY; y++) {
                 clearPillarLayer(world, centerX, y, centerZ, radius + 1);
             }
         }
 
         world.getBlockAt(centerX, newHeight, centerZ).setType(Material.BEDROCK, false);
+        if (hadCage) {
+            buildIronBarCage(world, centerX, newHeight, centerZ);
+        }
+
+        Location newCrystalLoc = new Location(world, centerX + 0.5, newHeight + 1.0, centerZ + 0.5);
+        for (EnderCrystal crystal : crystals) {
+            if (crystal.isValid()) {
+                crystal.teleportAsync(newCrystalLoc);
+            }
+        }
         return true;
     }
 
@@ -199,6 +225,27 @@ public final class EndSpikeProtector implements Listener {
                     Block b = world.getBlockAt(cx + dx, y, cz + dz);
                     if (b.getType() == Material.AIR || b.getType() == Material.IRON_BARS) {
                         b.setType(Material.OBSIDIAN, false);
+                    }
+                }
+            }
+        }
+    }
+
+    private static boolean hasIronBarCage(World world, int cx, int capY, int cz) {
+        return world.getBlockAt(cx + 2, capY + 1, cz).getType() == Material.IRON_BARS
+                || world.getBlockAt(cx - 2, capY + 1, cz).getType() == Material.IRON_BARS
+                || world.getBlockAt(cx, capY + 1, cz + 2).getType() == Material.IRON_BARS
+                || world.getBlockAt(cx, capY + 1, cz - 2).getType() == Material.IRON_BARS
+                || world.getBlockAt(cx, capY + 3, cz).getType() == Material.IRON_BARS;
+    }
+
+    private static void buildIronBarCage(World world, int cx, int capY, int cz) {
+        for (int dx = -2; dx <= 2; dx++) {
+            for (int dz = -2; dz <= 2; dz++) {
+                boolean isWall = Math.abs(dx) == 2 || Math.abs(dz) == 2;
+                for (int dy = 1; dy <= 3; dy++) {
+                    if (isWall || dy == 3) {
+                        world.getBlockAt(cx + dx, capY + dy, cz + dz).setType(Material.IRON_BARS, false);
                     }
                 }
             }
@@ -239,7 +286,8 @@ public final class EndSpikeProtector implements Listener {
             RespawnPhase phase = (battle == null) ? null : battle.getRespawnPhase();
             boolean summoning = phase == RespawnPhase.START
                     || phase == RespawnPhase.PREPARING_TO_SUMMON_PILLARS
-                    || phase == RespawnPhase.SUMMONING_PILLARS;
+                    || phase == RespawnPhase.SUMMONING_PILLARS
+                    || phase == RespawnPhase.SUMMONING_DRAGON;
             if (summoning) {
                 schedulePollForRespawnEnd(worldUid, attemptCount + 1);
             } else {

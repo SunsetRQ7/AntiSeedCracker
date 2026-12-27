@@ -3,11 +3,21 @@ package me.sunsetrqsv.antiseedcracker.commands;
 import me.sunsetrqsv.antiseedcracker.AntiSeedCrackerPlugin;
 import me.sunsetrqsv.antiseedcracker.audit.WorldConfigAuditor;
 import me.sunsetrqsv.antiseedcracker.database.DatabaseManager;
+import me.sunsetrqsv.antiseedcracker.listeners.StructureReconMonitor;
+import me.sunsetrqsv.antiseedcracker.listeners.StructureReconMonitor.PlayerInspectSnapshot;
+import me.sunsetrqsv.antiseedcracker.listeners.StructureReconMonitor.ReconEvaluation;
+import me.sunsetrqsv.antiseedcracker.report.DiagnosticReportGenerator;
+import me.sunsetrqsv.antiseedcracker.report.DiagnosticReportGenerator.GeneratedBundle;
+import me.sunsetrqsv.antiseedcracker.report.DiagnosticReportGenerator.ReportSnapshot;
 import me.sunsetrqsv.antiseedcracker.scheduler.FoliaSchedulerUtil;
 import me.sunsetrqsv.antiseedcracker.util.PlatformUtil;
 import me.sunsetrqsv.antiseedcracker.util.UpdateChecker;
+import me.sunsetrqsv.antiseedcracker.verify.ProtectionVerifier;
+import me.sunsetrqsv.antiseedcracker.verify.ProtectionVerifier.CheckResult;
+import me.sunsetrqsv.antiseedcracker.verify.ProtectionVerifier.VerificationReport;
 import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.format.NamedTextColor;
+import org.bukkit.Bukkit;
 import org.bukkit.command.Command;
 import org.bukkit.command.CommandExecutor;
 import org.bukkit.command.CommandSender;
@@ -15,6 +25,7 @@ import org.bukkit.command.TabCompleter;
 import org.bukkit.entity.Player;
 
 import java.io.File;
+import java.nio.file.Path;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
@@ -25,11 +36,18 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 
 public final class AdminCommand implements CommandExecutor, TabCompleter {
 
-    private static final String PERM_STATUS = "antiseedcracker.admin.status";
-    private static final String PERM_MANAGE = "antiseedcracker.admin.manage";
+    private static final String PERM_STATUS  = "antiseedcracker.admin.status";
+    private static final String PERM_MANAGE  = "antiseedcracker.admin.manage";
+    private static final String PERM_VERIFY  = "antiseedcracker.admin.verify";
+    private static final String PERM_REPORT  = "antiseedcracker.admin.report";
+    private static final String PERM_INSPECT = "antiseedcracker.admin.inspect";
+
+    private static final long VERIFY_COOLDOWN_MS = 2_000L;
 
     private static final DateTimeFormatter TIME_FMT =
             DateTimeFormatter.ofPattern("MM-dd HH:mm:ss").withZone(ZoneOffset.UTC);
@@ -76,14 +94,24 @@ public final class AdminCommand implements CommandExecutor, TabCompleter {
     }
 
     private final AntiSeedCrackerPlugin plugin;
+    private final Map<UUID, Long> lastVerifyMs = new ConcurrentHashMap<>();
 
     public AdminCommand(AntiSeedCrackerPlugin plugin) {
         this.plugin = plugin;
     }
 
+    private boolean hasAnyAccess(CommandSender sender) {
+        return !(sender instanceof Player)
+                || sender.hasPermission(PERM_STATUS)
+                || sender.hasPermission(PERM_MANAGE)
+                || sender.hasPermission(PERM_VERIFY)
+                || sender.hasPermission(PERM_REPORT)
+                || sender.hasPermission(PERM_INSPECT);
+    }
+
     @Override
     public boolean onCommand(CommandSender sender, Command command, String label, String[] args) {
-        if (sender instanceof Player && !sender.hasPermission(PERM_STATUS) && !sender.hasPermission(PERM_MANAGE)) {
+        if (!hasAnyAccess(sender)) {
             if (plugin.getPluginConfig().isStealthMode()) {
                 sender.sendMessage(Component.translatable("command.unknown.command", NamedTextColor.RED));
             } else {
@@ -97,6 +125,9 @@ public final class AdminCommand implements CommandExecutor, TabCompleter {
         }
         String sub = args[0].toLowerCase(Locale.ROOT);
         switch (sub) {
+            case "verify"         -> runIfPermitted(sender, PERM_VERIFY, () -> handleVerify(sender));
+            case "report"         -> runIfPermitted(sender, PERM_REPORT, () -> handleReport(sender));
+            case "inspect"        -> runIfPermitted(sender, PERM_INSPECT, () -> handleInspect(sender, args));
             case "audit"          -> runIfPermitted(sender, PERM_STATUS, () -> handleAudit(sender));
             case "generate-salts" -> runIfPermitted(sender, PERM_STATUS, () -> handleGenerateSalts(sender, args));
             case "reload"         -> runIfPermitted(sender, PERM_MANAGE, () -> handleReload(sender));
@@ -105,7 +136,7 @@ public final class AdminCommand implements CommandExecutor, TabCompleter {
             case "stats"          -> runIfPermitted(sender, PERM_STATUS, () -> handleStats(sender));
             case "logs"           -> runIfPermitted(sender, PERM_STATUS, () -> handleLogs(sender, args));
             case "info"           -> runIfPermitted(sender, PERM_STATUS, () -> handleInfo(sender));
-            case "help"           -> runIfPermitted(sender, PERM_STATUS, () -> handleHelp(sender));
+            case "help"           -> handleHelp(sender);
             default               -> handleHelp(sender);
         }
         return true;
@@ -124,9 +155,19 @@ public final class AdminCommand implements CommandExecutor, TabCompleter {
         if (args.length == 1) {
             String partial = args[0].toLowerCase(Locale.ROOT);
             List<String> options = new ArrayList<>();
-            if (sender.hasPermission(PERM_STATUS)) options.addAll(STATUS_SUBCOMMANDS);
-            if (sender.hasPermission(PERM_MANAGE)) options.addAll(MANAGE_SUBCOMMANDS);
+            if (sender.hasPermission(PERM_VERIFY))  options.add("verify");
+            if (sender.hasPermission(PERM_REPORT))  options.add("report");
+            if (sender.hasPermission(PERM_INSPECT)) options.add("inspect");
+            if (sender.hasPermission(PERM_STATUS))  options.addAll(STATUS_SUBCOMMANDS);
+            if (sender.hasPermission(PERM_MANAGE))  options.addAll(MANAGE_SUBCOMMANDS);
             return options.stream().filter(s -> s.startsWith(partial)).toList();
+        }
+        if (args.length == 2 && args[0].equalsIgnoreCase("inspect") && sender.hasPermission(PERM_INSPECT)) {
+            String partial = args[1].toLowerCase(Locale.ROOT);
+            return Bukkit.getOnlinePlayers().stream()
+                    .map(Player::getName)
+                    .filter(name -> name.toLowerCase(Locale.ROOT).startsWith(partial))
+                    .toList();
         }
         if (args.length == 2 && args[0].equalsIgnoreCase("toggle") && sender.hasPermission(PERM_MANAGE)) {
             String partial = args[1].toLowerCase(Locale.ROOT);
@@ -144,6 +185,165 @@ public final class AdminCommand implements CommandExecutor, TabCompleter {
             return List.of("10", "20", "50");
         }
         return Collections.emptyList();
+    }
+
+    private void handleVerify(CommandSender sender) {
+        if (sender instanceof Player player) {
+            long now = System.currentTimeMillis();
+            Long prev = lastVerifyMs.get(player.getUniqueId());
+            if (prev != null && (now - prev) < VERIFY_COOLDOWN_MS) {
+                sender.sendMessage(msg(Component.text("Please wait a moment before running /asc verify again.", NamedTextColor.YELLOW)));
+                return;
+            }
+            lastVerifyMs.put(player.getUniqueId(), now);
+            if (lastVerifyMs.size() > 256) lastVerifyMs.clear();
+        }
+
+        VerificationReport report = plugin.getApi() != null ? plugin.getApi().verifyProtections() : ProtectionVerifier.verifyLive(plugin);
+        double totalMs = report.totalDurationMicros() / 1000.0;
+
+        sender.sendMessage(Component.empty());
+        sender.sendMessage(msg(Component.text(String.format(Locale.ROOT,
+                "━━ Protection Verification (%d/%d active PASS · %d WARN · %d FAIL · %d OPT-IN · %.2fms) ━━",
+                report.activePassed(), report.activeTotal(),
+                report.warnings(), report.failures(), report.optIns(), totalMs), NamedTextColor.GOLD)));
+
+        for (CheckResult c : report.checks()) {
+            NamedTextColor badgeColor = switch (c.status()) {
+                case PASS -> NamedTextColor.GREEN;
+                case PASS_NATIVE -> NamedTextColor.AQUA;
+                case WARNING -> NamedTextColor.YELLOW;
+                case FAIL -> NamedTextColor.RED;
+                case OPT_IN, UNVERIFIED -> NamedTextColor.GRAY;
+            };
+            String badge = switch (c.status()) {
+                case PASS -> "[PASS]";
+                case PASS_NATIVE -> "[NATIVE]";
+                case WARNING -> "[WARN]";
+                case FAIL -> "[FAIL]";
+                case OPT_IN -> "[OPT-IN]";
+                case UNVERIFIED -> "[UNVERIFIED]";
+            };
+            sender.sendMessage(Component.text("  " + badge + " ", badgeColor)
+                    .append(Component.text(c.label() + ": ", NamedTextColor.WHITE))
+                    .append(Component.text(c.summary(), NamedTextColor.GRAY)));
+        }
+        sender.sendMessage(Component.empty());
+    }
+
+    private void handleReport(CommandSender sender) {
+        DiagnosticReportGenerator gen = plugin.getDiagnosticReportGenerator();
+        boolean isConsole = !(sender instanceof Player);
+        UUID senderId = sender instanceof Player p ? p.getUniqueId() : null;
+
+        long waitSec = gen.checkCooldownRemainingSeconds(senderId, isConsole);
+        if (waitSec > 0L) {
+            sender.sendMessage(msg(Component.text(
+                    "Report cooldown active (" + waitSec + "s remaining).", NamedTextColor.YELLOW)));
+            return;
+        }
+        if (!gen.tryAcquireSlot(senderId, isConsole)) {
+            sender.sendMessage(msg(Component.text(
+                    "A diagnostic report is already being generated.", NamedTextColor.YELLOW)));
+            return;
+        }
+
+        VerificationReport verification = ProtectionVerifier.verifyLive(plugin);
+        ReportSnapshot snapshot = DiagnosticReportGenerator.captureSnapshot(plugin, verification);
+        Path reportsDir = plugin.getDataFolder().toPath().resolve("reports");
+
+        sender.sendMessage(msg(Component.text("Generating sanitized HTML + JSON report...", NamedTextColor.YELLOW)));
+        FoliaSchedulerUtil.runAsync(plugin, () -> {
+            try {
+                GeneratedBundle bundle = DiagnosticReportGenerator.writeBundle(reportsDir, snapshot);
+                Runnable reply = () -> {
+                    sender.sendMessage(msg(Component.text("Sanitized GitHub report generated (ID: "
+                            + bundle.reportId() + "):", NamedTextColor.GREEN)));
+                    sender.sendMessage(Component.text("  JSON: ", NamedTextColor.GRAY)
+                            .append(Component.text(bundle.relativeJsonPath() + " (" + bundle.jsonBytes() + " B)", NamedTextColor.WHITE)));
+                    sender.sendMessage(Component.text("  HTML: ", NamedTextColor.GRAY)
+                            .append(Component.text(bundle.relativeHtmlPath() + " (" + bundle.htmlBytes() + " B)", NamedTextColor.WHITE)));
+                    sender.sendMessage(msg(Component.text(
+                            "Seeds, secret.key, IPs, paths, player PII, and raw logs are excluded. Review before posting publicly.",
+                            NamedTextColor.GRAY)));
+                };
+                deliverToSender(sender, reply);
+            } catch (Exception e) {
+                deliverToSender(sender, () -> sender.sendMessage(msg(Component.text(
+                        "Report generation failed: " + e.getMessage(), NamedTextColor.RED))));
+            } finally {
+                gen.releaseSlot();
+            }
+        });
+    }
+
+    private void handleInspect(CommandSender sender, String[] args) {
+        if (args.length < 2) {
+            sender.sendMessage(msg(Component.text("Usage: /asc inspect <PlayerName>", NamedTextColor.YELLOW)));
+            return;
+        }
+        StructureReconMonitor monitor = plugin.getStructureReconMonitor();
+        if (monitor == null) {
+            sender.sendMessage(msg(Component.text("Structure Recon Monitor is disabled.", NamedTextColor.RED)));
+            return;
+        }
+
+        String targetName = args[1];
+        Player onlineTarget = Bukkit.getPlayerExact(targetName);
+        UUID targetUuid = onlineTarget != null ? onlineTarget.getUniqueId() : null;
+        PlayerInspectSnapshot snap = monitor.inspectPlayer(targetUuid, targetName);
+
+        if (snap == null) {
+            sender.sendMessage(msg(Component.text(
+                    "No Recon 2.0 telemetry recorded for '" + targetName + "' in the active window (normal behavior).",
+                    NamedTextColor.GRAY)));
+            return;
+        }
+
+        ReconEvaluation ev = snap.evaluation();
+        NamedTextColor tierColor = switch (ev.tier()) {
+            case NORMAL -> NamedTextColor.GREEN;
+            case ELEVATED -> NamedTextColor.YELLOW;
+            case SUSPICIOUS -> NamedTextColor.RED;
+        };
+
+        sender.sendMessage(Component.empty());
+        sender.sendMessage(msg(Component.text("━━ Recon Intelligence 2.0: " + snap.playerName()
+                + (snap.online() ? " (online)" : " (offline)") + " ━━", NamedTextColor.GOLD)));
+        sender.sendMessage(Component.text("  Assessment: ", NamedTextColor.GRAY)
+                .append(Component.text(ev.tier().name(), tierColor))
+                .append(Component.text(String.format(Locale.ROOT,
+                        " (Score %.1f/100 | Alerts: %d | Alert-Only)", ev.score(), snap.totalAlerts()), NamedTextColor.WHITE)));
+        sender.sendMessage(Component.text("  Info Gain : ", NamedTextColor.GRAY)
+                .append(Component.text(String.format(Locale.ROOT,
+                        "%.1f/40 (B_lift=%.0f/40, B_reg=%.0f/32, Shannon=%.1f bits)",
+                        ev.infoGainComponent(), ev.liftableBits(), ev.regularBits(), ev.shannonBits()), NamedTextColor.WHITE)));
+        sender.sendMessage(Component.text("  Diversity : ", NamedTextColor.GRAY)
+                .append(Component.text(String.format(Locale.ROOT,
+                        "%.1f/25 (D=%d types: %s)",
+                        ev.diversityComponent(), ev.distinctTypes(),
+                        ev.canonicalTypes().isEmpty() ? "none" : String.join(", ", ev.canonicalTypes())), NamedTextColor.WHITE)));
+        sender.sendMessage(Component.text("  Kinematics: ", NamedTextColor.GRAY)
+                .append(Component.text(String.format(Locale.ROOT,
+                        "%.1f/20 (S=%.2f straightness, H=%.2f heading-entropy, K=%.2f)",
+                        ev.kinematicsComponent(), ev.straightness(), ev.headingEntropyNormalized(), ev.kinematicsFactor()),
+                        NamedTextColor.WHITE)));
+        sender.sendMessage(Component.text("  Rate/Grace: ", NamedTextColor.GRAY)
+                .append(Component.text(String.format(Locale.ROOT,
+                        "%.1f/15 (%.2f struct/min | %d nav discounts | %d tp graces)",
+                        ev.temporalComponent(), ev.ratePerMin(), ev.navDiscounts(), ev.teleportGraces()),
+                        NamedTextColor.WHITE)));
+        sender.sendMessage(Component.empty());
+    }
+
+    private void deliverToSender(CommandSender sender, Runnable task) {
+        if (sender instanceof Player player) {
+            FoliaSchedulerUtil.runForEntity(plugin, player, () -> {
+                if (player.isOnline()) task.run();
+            });
+        } else {
+            FoliaSchedulerUtil.runGlobal(plugin, task);
+        }
     }
 
     private void handleGenerateSalts(CommandSender sender, String[] args) {
@@ -194,12 +394,15 @@ public final class AdminCommand implements CommandExecutor, TabCompleter {
             sender.sendMessage(msg(Component.text("Running server config security audit...", NamedTextColor.YELLOW)));
             FoliaSchedulerUtil.runAsync(plugin, () -> {
                 WorldConfigAuditor.AuditReport report = WorldConfigAuditor.auditServerRoot(root);
+                plugin.setLastAuditReport(report);
                 FoliaSchedulerUtil.runForEntity(plugin, player, () -> {
                     if (player.isOnline()) sendAuditReport(player, report);
                 });
             });
         } else {
-            sendAuditReport(sender, WorldConfigAuditor.auditServerRoot(root));
+            WorldConfigAuditor.AuditReport report = WorldConfigAuditor.auditServerRoot(root);
+            plugin.setLastAuditReport(report);
+            sendAuditReport(sender, report);
         }
     }
 
@@ -271,6 +474,18 @@ public final class AdminCommand implements CommandExecutor, TabCompleter {
         } else {
             sender.sendMessage(msg(Component.text(
                     "config/paper-world-defaults.yml not found.", NamedTextColor.GRAY)));
+        }
+
+        if (report.bedrockDatapackDetected()) {
+            sender.sendMessage(Component.text("  ")
+                    .append(Component.text("Bedrock material_rule / noise_settings datapack", NamedTextColor.GRAY))
+                    .append(Component.text(": ", NamedTextColor.DARK_GRAY))
+                    .append(Component.text("detected", NamedTextColor.GREEN)));
+        } else {
+            sender.sendMessage(msg(Component.text(
+                    "NOTE (Bedrock cracking): No bedrock material_rule/noise_settings datapack detected. "
+                            + "On NEW worlds, a bedrock randomization datapack stops Nether_Bedrock_Cracker.",
+                    NamedTextColor.GRAY)));
         }
 
         if (report.exposedPaperSlimeSeed()) {
@@ -397,18 +612,18 @@ public final class AdminCommand implements CommandExecutor, TabCompleter {
         sender.sendMessage(Component.empty());
         sender.sendMessage(msg(Component.text("━━ AntiSeedCracker v"
                 + plugin.getPluginMeta().getVersion() + " ━━", NamedTextColor.GOLD)));
-        sender.sendMessage(statusLine("Stealth Mode",                cfg.isStealthMode()));
-        sender.sendMessage(statusLine("Login / Respawn Spoof",       cfg.isInterceptLogin() || cfg.isInterceptRespawn()));
+        sender.sendMessage(statusLine("Stealth Mode",                  cfg.isStealthMode()));
+        sender.sendMessage(statusLine("Login / Respawn Spoof",         cfg.isInterceptLogin() || cfg.isInterceptRespawn()));
         sender.sendMessage(statusLine("Global Sound / Thunder Shield", cfg.isSpoofGlobalSounds() || cfg.isSpoofDistantThunder()));
-        sender.sendMessage(statusLine("Enchant RNG + Netty Mask",    cfg.isEnchantmentRngEnabled() && cfg.isMaskEnchantWindowProperty()));
-        sender.sendMessage(statusLine("Loot-Order RNG Shuffle",      cfg.isLootRngEnabled()));
-        sender.sendMessage(statusLine("Map Scrub (8-Channel)",       cfg.isTreasureMapProtectionEnabled()));
-        sender.sendMessage(statusLine("Structure Recon Monitor",     cfg.isStructureReconMonitorEnabled()));
-        sender.sendMessage(statusLine("Command Probing Monitor",     cfg.isCommandProbingMonitorEnabled()));
-        sender.sendMessage(statusLine("/locate Spoof",               cfg.isSpoofLocateEnabled()));
-        sender.sendMessage(statusLine("End Spikes / End Cities",     cfg.isEndSpikesEnabled() || cfg.isEndCitiesEnabled()));
-        sender.sendMessage(statusLine("Eye of Ender / Slime",        cfg.isEyeOfEnderEnabled() || cfg.isSlimeChunkObfuscationEnabled()));
-        sender.sendMessage(statusLine("Audit Log (TSV)",             plugin.getDatabaseManager() != null));
+        sender.sendMessage(statusLine("Enchant RNG + Netty Mask",      cfg.isEnchantmentRngEnabled() && cfg.isMaskEnchantWindowProperty()));
+        sender.sendMessage(statusLine("Loot-Order RNG Shuffle",        cfg.isLootRngEnabled()));
+        sender.sendMessage(statusLine("Map Scrub (8-Channel)",         cfg.isTreasureMapProtectionEnabled()));
+        sender.sendMessage(statusLine("Structure Recon Monitor v2.0",  cfg.isStructureReconMonitorEnabled()));
+        sender.sendMessage(statusLine("Command Probing Monitor",       cfg.isCommandProbingMonitorEnabled()));
+        sender.sendMessage(statusLine("/locate Spoof",                 cfg.isSpoofLocateEnabled()));
+        sender.sendMessage(statusLine("End Spikes / End Cities",       cfg.isEndSpikesEnabled() || cfg.isEndCitiesEnabled()));
+        sender.sendMessage(statusLine("Eye of Ender / Slime",          cfg.isEyeOfEnderEnabled() || cfg.isSlimeChunkObfuscationEnabled()));
+        sender.sendMessage(statusLine("Audit Log (TSV)",               plugin.getDatabaseManager() != null));
         sender.sendMessage(Component.empty());
     }
 
@@ -462,16 +677,25 @@ public final class AdminCommand implements CommandExecutor, TabCompleter {
     private void handleHelp(CommandSender sender) {
         sender.sendMessage(Component.empty());
         sender.sendMessage(msg(Component.text("━━ AntiSeedCracker Commands ━━", NamedTextColor.GOLD)));
+        if (sender.hasPermission(PERM_VERIFY)) {
+            sender.sendMessage(helpLine("/asc verify",                       "Run live <5ms runtime self-tests on every layer"));
+        }
+        if (sender.hasPermission(PERM_REPORT)) {
+            sender.sendMessage(helpLine("/asc report",                       "Export sanitized HTML + JSON bundle for GitHub issues"));
+        }
+        if (sender.hasPermission(PERM_INSPECT)) {
+            sender.sendMessage(helpLine("/asc inspect <player>",             "View explainable Recon 2.0 behavioral breakdown"));
+        }
         if (sender.hasPermission(PERM_STATUS)) {
-            sender.sendMessage(helpLine("/asc audit",                     "Audit spigot.yml, Paper 26.1-26.4.1 & level-seed"));
+            sender.sendMessage(helpLine("/asc audit",                        "Audit spigot.yml, Paper 26.1-26.4.1, bedrock & level-seed"));
             sender.sendMessage(helpLine("/asc generate-salts [paper|spigot]", "Print SecureRandom structure salts for new worlds"));
-            sender.sendMessage(helpLine("/asc status",                    "Show active protection layers"));
-            sender.sendMessage(helpLine("/asc stats",                     "Show audit log event totals"));
-            sender.sendMessage(helpLine("/asc logs [limit]",              "Show 1-50 most recent audit events"));
-            sender.sendMessage(helpLine("/asc info",                      "Show version and platform"));
+            sender.sendMessage(helpLine("/asc status",                       "Show active protection layers"));
+            sender.sendMessage(helpLine("/asc stats",                        "Show audit log event totals"));
+            sender.sendMessage(helpLine("/asc logs [limit]",                 "Show 1-50 most recent audit events"));
+            sender.sendMessage(helpLine("/asc info",                         "Show version and platform"));
         }
         if (sender.hasPermission(PERM_MANAGE)) {
-            sender.sendMessage(helpLine("/asc reload", "Reload config and restart listeners"));
+            sender.sendMessage(helpLine("/asc reload",                       "Reload config and restart listeners"));
             sender.sendMessage(helpLine("/asc toggle <feature> [true|false]", "Toggle a feature live"));
         }
         sender.sendMessage(Component.empty());

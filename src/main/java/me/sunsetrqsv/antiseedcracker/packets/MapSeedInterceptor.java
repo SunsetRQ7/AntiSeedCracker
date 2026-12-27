@@ -35,14 +35,14 @@ import java.util.Optional;
 import java.util.UUID;
 
 /**
- * 8-channel explorer/treasure map coordinate scrubber (opt-in, disabled by default):
+ * 8-channel explorer/treasure map coordinate scrubber (enabled by default for v3.x parity; configurable in config.yml):
  * {@code MAP_DATA}, {@code SET_SLOT}, {@code WINDOW_ITEMS}, {@code SET_CURSOR_ITEM},
  * {@code SET_PLAYER_INVENTORY}, {@code MERCHANT_OFFERS} (Cartographer previews),
  * {@code ENTITY_METADATA} (ItemFrames / dropped Items), and {@code ENTITY_EQUIPMENT}
  * (mainhand/offhand held maps or containers). Inspects {@code MAP_DECORATIONS} across all
- * item types (covering MC 26.3+ distinct explorer map items) and recursively scrubs maps
- * nested inside {@code BUNDLE_CONTENTS} and {@code CONTAINER} (Shulker boxes) up to
- * {@value #MAX_CONTAINER_DEPTH} levels deep.
+ * item types (covering MC 26.3+ distinct explorer map items including Abandoned Camp maps)
+ * and recursively scrubs maps nested inside {@code BUNDLE_CONTENTS} and {@code CONTAINER}
+ * (Shulker boxes) up to {@value #MAX_CONTAINER_DEPTH} levels deep.
  */
 public final class MapSeedInterceptor extends PacketListenerAbstract {
 
@@ -96,7 +96,7 @@ public final class MapSeedInterceptor extends PacketListenerAbstract {
         try {
             WrapperPlayServerMapData wrapper = new WrapperPlayServerMapData(event);
             List<MapDecoration> decorations = wrapper.getDecorations();
-            if (decorations == null || decorations.isEmpty()) return;
+            if (decorations == null || decorations.isEmpty()) { event.setLastUsedWrapper(null); return; }
 
             int mapId = wrapper.getMapId();
             long salt = plugin.getSeedManager().getSessionSalt();
@@ -117,8 +117,11 @@ public final class MapSeedInterceptor extends PacketListenerAbstract {
                 wrapper.setDecorations(decorations);
                 event.markForReEncode(true);
                 logScramble(event, "MAP_DATA markers scrambled (map #" + mapId + ")");
+            } else {
+                event.setLastUsedWrapper(null);
             }
         } catch (Exception e) {
+            event.setLastUsedWrapper(null);
             event.markForReEncode(false);
             plugin.getLogger().fine("[ASC] MapSeedInterceptor MAP_DATA skipped: " + e.getMessage());
         }
@@ -132,8 +135,11 @@ public final class MapSeedInterceptor extends PacketListenerAbstract {
                 wrapper.setItem(item);
                 event.markForReEncode(true);
                 logScramble(event, "SET_SLOT MAP_DECORATIONS scrubbed");
+            } else {
+                event.setLastUsedWrapper(null);
             }
         } catch (Exception e) {
+            event.setLastUsedWrapper(null);
             event.markForReEncode(false);
             plugin.getLogger().fine("[ASC] MapSeedInterceptor SET_SLOT skipped: " + e.getMessage());
         }
@@ -158,8 +164,11 @@ public final class MapSeedInterceptor extends PacketListenerAbstract {
                 carried.ifPresent(wrapper::setCarriedItem);
                 event.markForReEncode(true);
                 logScramble(event, "WINDOW_ITEMS MAP_DECORATIONS scrubbed");
+            } else {
+                event.setLastUsedWrapper(null);
             }
         } catch (Exception e) {
+            event.setLastUsedWrapper(null);
             event.markForReEncode(false);
             plugin.getLogger().fine("[ASC] MapSeedInterceptor WINDOW_ITEMS skipped: " + e.getMessage());
         }
@@ -173,8 +182,11 @@ public final class MapSeedInterceptor extends PacketListenerAbstract {
                 wrapper.setStack(stack);
                 event.markForReEncode(true);
                 logScramble(event, "SET_CURSOR_ITEM MAP_DECORATIONS scrubbed");
+            } else {
+                event.setLastUsedWrapper(null);
             }
         } catch (Exception e) {
+            event.setLastUsedWrapper(null);
             event.markForReEncode(false);
             plugin.getLogger().fine("[ASC] MapSeedInterceptor SET_CURSOR_ITEM skipped: " + e.getMessage());
         }
@@ -188,8 +200,11 @@ public final class MapSeedInterceptor extends PacketListenerAbstract {
                 wrapper.setStack(stack);
                 event.markForReEncode(true);
                 logScramble(event, "SET_PLAYER_INVENTORY MAP_DECORATIONS scrubbed");
+            } else {
+                event.setLastUsedWrapper(null);
             }
         } catch (Exception e) {
+            event.setLastUsedWrapper(null);
             event.markForReEncode(false);
             plugin.getLogger().fine("[ASC] MapSeedInterceptor SET_PLAYER_INVENTORY skipped: " + e.getMessage());
         }
@@ -199,7 +214,7 @@ public final class MapSeedInterceptor extends PacketListenerAbstract {
         try {
             WrapperPlayServerMerchantOffers wrapper = new WrapperPlayServerMerchantOffers(event);
             List<MerchantOffer> offers = wrapper.getMerchantOffers();
-            if (offers == null || offers.isEmpty()) return;
+            if (offers == null || offers.isEmpty()) { event.setLastUsedWrapper(null); return; }
 
             boolean modified = false;
             for (MerchantOffer offer : offers) {
@@ -213,8 +228,11 @@ public final class MapSeedInterceptor extends PacketListenerAbstract {
                 wrapper.setMerchantOffers(offers);
                 event.markForReEncode(true);
                 logScramble(event, "MERCHANT_OFFERS explorer map preview scrubbed");
+            } else {
+                event.setLastUsedWrapper(null);
             }
         } catch (Exception e) {
+            event.setLastUsedWrapper(null);
             event.markForReEncode(false);
             plugin.getLogger().fine("[ASC] MapSeedInterceptor MERCHANT_OFFERS skipped: " + e.getMessage());
         }
@@ -224,7 +242,7 @@ public final class MapSeedInterceptor extends PacketListenerAbstract {
         try {
             WrapperPlayServerEntityMetadata wrapper = new WrapperPlayServerEntityMetadata(event);
             List<EntityData<?>> metadata = wrapper.getEntityMetadata();
-            if (metadata == null || metadata.isEmpty()) return;
+            if (metadata == null || metadata.isEmpty()) { event.setLastUsedWrapper(null); return; }
 
             boolean modified = false;
             for (EntityData<?> data : metadata) {
@@ -241,9 +259,12 @@ public final class MapSeedInterceptor extends PacketListenerAbstract {
                 wrapper.setEntityMetadata(metadata);
                 event.markForReEncode(true);
                 logScramble(event, "ENTITY_METADATA explorer map scrubbed");
+            } else {
+                event.setLastUsedWrapper(null);
             }
         } catch (Exception e) {
             // Never allow unknown 26.4+/datapack entity metadata types to trigger PacketEvents re-encode or disconnect.
+            event.setLastUsedWrapper(null);
             event.markForReEncode(false);
             plugin.getLogger().fine("[ASC] MapSeedInterceptor ENTITY_METADATA skipped: " + e.getMessage());
         }
@@ -253,7 +274,7 @@ public final class MapSeedInterceptor extends PacketListenerAbstract {
         try {
             WrapperPlayServerEntityEquipment wrapper = new WrapperPlayServerEntityEquipment(event);
             List<Equipment> equipment = wrapper.getEquipment();
-            if (equipment == null || equipment.isEmpty()) return;
+            if (equipment == null || equipment.isEmpty()) { event.setLastUsedWrapper(null); return; }
 
             boolean modified = false;
             for (Equipment entry : equipment) {
@@ -268,8 +289,11 @@ public final class MapSeedInterceptor extends PacketListenerAbstract {
                 wrapper.setEquipment(equipment);
                 event.markForReEncode(true);
                 logScramble(event, "ENTITY_EQUIPMENT explorer map scrubbed");
+            } else {
+                event.setLastUsedWrapper(null);
             }
         } catch (Exception e) {
+            event.setLastUsedWrapper(null);
             event.markForReEncode(false);
             plugin.getLogger().fine("[ASC] MapSeedInterceptor ENTITY_EQUIPMENT skipped: " + e.getMessage());
         }
@@ -365,7 +389,12 @@ public final class MapSeedInterceptor extends PacketListenerAbstract {
 
     private static boolean isStructureDecoration(MapDecorationType type) {
         if (type == null || type.getName() == null) return false;
-        String name = type.getName().toString().toUpperCase(Locale.ROOT);
+        return isStructureDecorationName(type.getName().toString());
+    }
+
+    public static boolean isStructureDecorationName(String rawName) {
+        if (rawName == null) return false;
+        String name = rawName.toUpperCase(Locale.ROOT);
         return name.contains("MANSION")
                 || name.contains("MONUMENT")
                 || name.contains("TARGET_X")
@@ -384,13 +413,13 @@ public final class MapSeedInterceptor extends PacketListenerAbstract {
                 || name.contains("STRONGHOLD");
     }
 
-    static byte fakeCoordinate(long sessionSalt, int mapId, String typeName,
-                               byte origX, byte origY, boolean axisY) {
+    public static byte fakeCoordinate(long sessionSalt, int mapId, String typeName,
+                                      byte origX, byte origY, boolean axisY) {
         return (byte) mix64(sessionSalt, mapId, typeName.hashCode(), origX, origY, axisY);
     }
 
-    static double fakeWorldCoord(long sessionSalt, int mapId, String typeName,
-                                 double origX, double origZ, boolean axisZ) {
+    public static double fakeWorldCoord(long sessionSalt, int mapId, String typeName,
+                                        double origX, double origZ, boolean axisZ) {
         long h = mix64(sessionSalt, mapId, typeName.hashCode(),
                 (long) Math.floor(origX), (long) Math.floor(origZ), axisZ);
         int offset = (int) (Math.floorMod(h, 8192L) - 4096L);

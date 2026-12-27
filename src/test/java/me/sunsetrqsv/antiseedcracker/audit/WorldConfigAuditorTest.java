@@ -60,13 +60,16 @@ final class WorldConfigAuditorTest {
     }
 
     @Test
-    void clearsPaper14587RiskAndAuditsPaperGlobalSanitizerAndLodestone(@TempDir Path root) throws Exception {
+    void clearsPaper14587RiskAndAuditsPaperGlobalAndBedrockDatapacks(@TempDir Path root) throws Exception {
         Path configDir = Files.createDirectories(root.resolve("config"));
         Files.writeString(configDir.resolve("paper-world-defaults.yml"), """
                 structure-seeds:
                   generate-random-seeds-for-all: true
                 feature-seeds:
                   generate-random-seeds-for-all: true
+                entities:
+                  spawning:
+                    slime-chunk-seed: 739104827
                 anticheat:
                   anti-xray:
                     enabled: true
@@ -86,16 +89,17 @@ final class WorldConfigAuditorTest {
                       - minecraft:container
                 """);
 
-        // Before workaround: per-dimension paper-world.yml has 0 feature-seeds -> bug risk flagged.
+        // Before workaround: per-dimension paper-world.yml has 0 feature-seeds -> bug risk flagged & grade capped at B.
         WorldConfigAuditor.AuditReport before = WorldConfigAuditor.auditServerRoot(root.toFile());
         assertTrue(before.paperDualRandomBugRisk());
         assertEquals(0, before.featureSeedsInWorldCount());
         assertTrue(before.paperItemObfuscationEnabled());
         assertTrue(before.paperSanitizerBypassRisk());
         assertTrue(before.paperLodestoneUnobfuscated());
-        assertEquals("A", before.grade());
+        assertFalse(before.bedrockDatapackDetected());
+        assertEquals("B", before.grade());
 
-        // After workaround: world/dimensions/minecraft/overworld/paper-world.yml has feature-seeds.features populated.
+        // After workaround + 26.3+ bedrock material_rule datapack installed.
         Path overworld = Files.createDirectories(root.resolve("world/dimensions/minecraft/overworld"));
         Files.writeString(overworld.resolve("paper-world.yml"), """
                 feature-seeds:
@@ -103,49 +107,78 @@ final class WorldConfigAuditorTest {
                     minecraft:ore_diamond: 123456789
                     minecraft:ore_iron_upper: 987654321
                 """);
+        Path bedrockRule = Files.createDirectories(
+                root.resolve("world/datapacks/bedrock_shield/data/minecraft/worldgen/material_rule"));
+        Files.writeString(bedrockRule.resolve("overworld.json"), "{}");
+
         WorldConfigAuditor.AuditReport after = WorldConfigAuditor.auditServerRoot(root.toFile());
         assertFalse(after.paperDualRandomBugRisk());
         assertTrue(after.featureSeedsVerifiedInWorld());
         assertEquals(2, after.featureSeedsInWorldCount());
+        assertTrue(after.bedrockDatapackDetected());
         assertEquals("A+", after.grade());
     }
 
     @Test
     void auditReportGradesMatchHardeningPostureAndEdgeCases() {
         var unknown = new WorldConfigAuditor.AuditReport(
-                false, 22, 0, List.of(), false, false, false, false, 1, false, false, false, 0, false, false, false);
+                false, 22, 0, List.of(), false, false, false, false, 1, false, false, false, 0, false, false, false, false);
         assertEquals("UNKNOWN", unknown.grade());
 
         var aPlus = new WorldConfigAuditor.AuditReport(
-                true, 22, 22, List.of(), true, false, true, true, 3, false, false, false, 261, true, false, false);
+                true, 22, 22, List.of(), true, false, true, true, 3, false, false, false, 261, true, false, false, true);
         assertEquals("A+", aPlus.grade());
 
-        // Paper 26.4 dual-randomizer bug #14587 caps grade at A until resolved.
+        // Paper 26.4 dual-randomizer bug #14587 drops grade to B until feature-seeds are actually written.
         var dualBugRisk = new WorldConfigAuditor.AuditReport(
-                false, 22, 0, List.of(), true, true, true, true, 2, true, false, false, 0, false, false, false);
+                false, 22, 0, List.of(), true, true, true, true, 2, true, false, false, 0, false, false, false, false);
         assertTrue(dualBugRisk.structuresHardened());
-        assertEquals("A", dualBugRisk.grade());
+        assertEquals("B", dualBugRisk.grade());
 
         // Low-entropy level-seed caps grade at A.
         var weakSeed = new WorldConfigAuditor.AuditReport(
-                true, 22, 22, List.of(), true, false, true, true, 2, false, true, false, 261, false, false, false);
+                true, 22, 22, List.of(), true, false, true, true, 2, false, true, false, 261, false, false, false, false);
         assertEquals("A", weakSeed.grade());
 
         // Paper 26.4 vanilla slime-chunk-seed (987234911) caps grade at A.
         var exposedSlime = new WorldConfigAuditor.AuditReport(
-                false, 22, 0, List.of(), true, true, true, true, 2, false, false, true, 261, false, false, false);
+                false, 22, 0, List.of(), true, true, true, true, 2, false, false, true, 261, false, false, false, false);
         assertEquals("A", exposedSlime.grade());
 
         var b = new WorldConfigAuditor.AuditReport(
-                true, 22, 17, List.of("seed-village"), true, false, false, false, 1, false, false, false, 0, false, false, false);
+                true, 22, 17, List.of("seed-village"), true, false, false, false, 1, false, false, false, 0, false, false, false, false);
         assertEquals("B", b.grade());
 
         var c = new WorldConfigAuditor.AuditReport(
-                true, 22, 2, List.of("seed-village"), true, false, false, false, 1, false, false, false, 0, false, false, false);
+                true, 22, 2, List.of("seed-village"), true, false, false, false, 1, false, false, false, 0, false, false, false, false);
         assertEquals("C", c.grade());
 
         var d = new WorldConfigAuditor.AuditReport(
-                true, 22, 0, List.of("seed-village"), true, false, false, false, 1, false, false, false, 0, false, false, false);
+                true, 22, 0, List.of("seed-village"), true, false, false, false, 1, false, false, false, 0, false, false, false, false);
         assertEquals("D", d.grade());
+    }
+
+    @Test
+    void flagsOmittedSlimeChunkSeedOnPaper264WithoutSpigotYml(@TempDir Path root) throws Exception {
+        Path configDir = Files.createDirectories(root.resolve("config"));
+        Files.writeString(configDir.resolve("paper-world-defaults.yml"), """
+                structure-seeds:
+                  generate-random-seeds-for-all: true
+                feature-seeds:
+                  generate-random-seeds-for-all: true
+                anticheat:
+                  anti-xray:
+                    enabled: true
+                """);
+        Path overworld = Files.createDirectories(root.resolve("world/dimensions/minecraft/overworld"));
+        Files.writeString(overworld.resolve("paper-world.yml"), """
+                feature-seeds:
+                  features:
+                    minecraft:ore_diamond: 123456789
+                """);
+
+        WorldConfigAuditor.AuditReport report = WorldConfigAuditor.auditServerRoot(root.toFile());
+        assertTrue(report.exposedPaperSlimeSeed(), "Paper 26.4+ omitting slime-chunk-seed uses vanilla 987234911");
+        assertEquals("A", report.grade());
     }
 }

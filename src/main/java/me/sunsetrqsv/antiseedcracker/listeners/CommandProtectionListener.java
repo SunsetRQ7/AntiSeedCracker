@@ -18,17 +18,20 @@ import org.bukkit.event.server.ServerCommandEvent;
 import org.bukkit.event.server.TabCompleteEvent;
 
 import java.util.ArrayDeque;
+import java.util.ArrayList;
 import java.util.Deque;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.regex.Pattern;
 
 public final class CommandProtectionListener implements Listener {
 
     private static final String PERM_BYPASS_SEED = "antiseedcracker.bypass.seed";
     private static final String PERM_ADMIN_STATUS = "antiseedcracker.admin.status";
+    private static final Pattern   MULTI_SPACE = Pattern.compile("\\s+");
     private static final Component VANILLA_UNKNOWN_COMMAND =
             Component.translatable("command.unknown.command", NamedTextColor.RED);
 
@@ -130,12 +133,21 @@ public final class CommandProtectionListener implements Listener {
             }
         }
 
+        String prefix = buffer != null ? buffer.trim() : "";
         List<String> extra = cfg.getExtraBlockedCommands();
-        event.completions().removeIf(c -> {
+        java.util.function.Predicate<AsyncTabCompleteEvent.Completion> shouldHide = c -> {
             String suggestion = c.suggestion();
-            return (hideSeed && isBlockedLabel(suggestion, extra))
+            return (hideSeed && (isBlockedLabel(suggestion, extra)
+                    || (!prefix.isEmpty() && isBlocked(prefix + " " + suggestion))))
                     || (hideAdmin && isAdminCommandLabel(suggestion));
-        });
+        };
+        try {
+            event.completions().removeIf(shouldHide);
+        } catch (UnsupportedOperationException ignored) {
+            List<AsyncTabCompleteEvent.Completion> filtered = new ArrayList<>(event.completions());
+            filtered.removeIf(shouldHide);
+            event.completions(filtered);
+        }
     }
 
     @EventHandler(priority = EventPriority.HIGH, ignoreCancelled = true)
@@ -147,9 +159,30 @@ public final class CommandProtectionListener implements Listener {
         if (!hideAdmin && !hideSeed) return;
 
         List<String> extra = cfg.getExtraBlockedCommands();
-        event.getCompletions().removeIf(c ->
-                (hideSeed && isBlockedLabel(c, extra))
-                        || (hideAdmin && isAdminCommandLabel(c)));
+        String buffer = event.getBuffer();
+        if (buffer != null && !buffer.isBlank()) {
+            String trimmed = buffer.trim();
+            int firstSpace = trimmed.indexOf(' ');
+            String rootToken = firstSpace >= 0 ? trimmed.substring(0, firstSpace) : trimmed;
+            if ((hideSeed && (isBlockedLabel(rootToken, extra) || isBlocked(trimmed)))
+                    || (hideAdmin && isAdminCommandLabel(rootToken))) {
+                event.setCompletions(List.of());
+                return;
+            }
+        }
+
+        String prefix = buffer != null ? buffer.trim() : "";
+        java.util.function.Predicate<String> shouldHide = c ->
+                (hideSeed && (isBlockedLabel(c, extra)
+                        || (!prefix.isEmpty() && isBlocked(prefix + " " + c))))
+                        || (hideAdmin && isAdminCommandLabel(c));
+        try {
+            event.getCompletions().removeIf(shouldHide);
+        } catch (UnsupportedOperationException ignored) {
+            List<String> filtered = new ArrayList<>(event.getCompletions());
+            filtered.removeIf(shouldHide);
+            event.setCompletions(filtered);
+        }
     }
 
     private static boolean isAdminCommandLabel(String label) {
@@ -192,7 +225,7 @@ public final class CommandProtectionListener implements Listener {
     }
 
     private boolean isExtraBlockedCommand(String normalized) {
-        String collapsed = normalized.replaceAll("\\s+", " ");
+        String collapsed = MULTI_SPACE.matcher(normalized).replaceAll(" ");
         for (String entry : plugin.getPluginConfig().getExtraBlockedCommands()) {
             if (CommandUtil.startsWithWord(collapsed, entry)) return true;
         }

@@ -14,6 +14,7 @@ import me.sunsetrqsv.antiseedcracker.AntiSeedCrackerPlugin;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.LongAdder;
 
 /**
  * Netty-native state machine that masks enchanting table property ID 3 (the client-side SGA
@@ -34,17 +35,28 @@ public final class EnchantmentPacketInterceptor extends PacketListenerAbstract {
 
     private final AntiSeedCrackerPlugin plugin;
     private final Map<UUID, Integer> openEnchantContainers = new ConcurrentHashMap<>();
+    private final LongAdder maskedPacketCount = new LongAdder();
 
     public EnchantmentPacketInterceptor(AntiSeedCrackerPlugin plugin) {
         super(PacketListenerPriority.HIGHEST);
         this.plugin = plugin;
     }
 
-    static int enchantmentMenuTypeId(ServerVersion serverVersion) {
+    public static int enchantmentMenuTypeId(ServerVersion serverVersion) {
         if (serverVersion != null && serverVersion.isNewerThanOrEquals(ServerVersion.V_26_4)) {
             return MENU_ID_ENCHANTMENT_264;
         }
         return MENU_ID_ENCHANTMENT_PRE_264;
+    }
+
+    /** Pure Netty property-3 masking transform used both live and by {@code /asc verify}. */
+    public static short maskEnchantSeed(int rawValue, long sessionSalt) {
+        long mixed = (((short) rawValue) ^ sessionSalt) * 0x9E3779B97F4A7C15L;
+        return (short) ((mixed >>> 48) & 0xFFF0);
+    }
+
+    public long getMaskedPacketCount() {
+        return maskedPacketCount.sum();
     }
 
     public void removePlayer(UUID uuid) {
@@ -99,7 +111,10 @@ public final class EnchantmentPacketInterceptor extends PacketListenerAbstract {
                 // Any non-enchanting window unconditionally clears prior enchanting state.
                 openEnchantContainers.remove(uuid);
             }
+            // Read-only inspection: never let PacketEvents 2.15.x re-encode untouched OPEN_WINDOW packets.
+            event.setLastUsedWrapper(null);
         } catch (Exception e) {
+            event.setLastUsedWrapper(null);
             openEnchantContainers.remove(uuid);
             plugin.getLogger().fine("[ASC] EnchantmentPacketInterceptor OPEN_WINDOW skipped: " + e.getMessage());
         }
@@ -114,14 +129,17 @@ public final class EnchantmentPacketInterceptor extends PacketListenerAbstract {
 
         try {
             WrapperPlayServerWindowProperty wrapper = new WrapperPlayServerWindowProperty(event);
-            if (wrapper.getContainerId() != trackedContainerId) return;
-            if (wrapper.getId() != ENCHANT_SEED_PROPERTY_ID) return;
+            if (wrapper.getContainerId() != trackedContainerId || wrapper.getId() != ENCHANT_SEED_PROPERTY_ID) {
+                event.setLastUsedWrapper(null);
+                return;
+            }
 
-            long mixed = (wrapper.getValue() ^ plugin.getSeedManager().getSessionSalt()) * 0x9E3779B97F4A7C15L;
-            short masked = (short) ((mixed >>> 48) & 0xFFF0);
+            short masked = maskEnchantSeed(wrapper.getValue(), plugin.getSeedManager().getSessionSalt());
             wrapper.setValue(masked);
             event.markForReEncode(true);
+            maskedPacketCount.increment();
         } catch (Exception e) {
+            event.setLastUsedWrapper(null);
             event.markForReEncode(false);
             plugin.getLogger().fine("[ASC] EnchantmentPacketInterceptor WINDOW_PROPERTY skipped: " + e.getMessage());
         }

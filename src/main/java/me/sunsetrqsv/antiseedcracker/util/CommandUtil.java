@@ -36,8 +36,9 @@ public final class CommandUtil {
             s = s.substring(1).trim();
         }
         int firstSpace = indexOfWhitespace(s);
-        int colon = s.indexOf(':');
-        if (colon >= 0 && (firstSpace < 0 || colon < firstSpace)) {
+        int searchEnd = firstSpace < 0 ? s.length() - 1 : firstSpace - 1;
+        int colon = searchEnd >= 0 ? s.lastIndexOf(':', searchEnd) : -1;
+        if (colon >= 0) {
             s = s.substring(colon + 1);
         }
         return s.trim().toLowerCase(Locale.ROOT);

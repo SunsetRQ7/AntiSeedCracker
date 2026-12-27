@@ -122,7 +122,8 @@ public final class EyeOfEnderProtector implements Listener {
             ));
         }
 
-        eye.setTargetLocation(new Location(world, targetX + 0.5, targetY, targetZ + 0.5));
+        // Paper 2-arg overload (update=false) preserves vanilla shatter probability and despawn timer.
+        eye.setTargetLocation(new Location(world, targetX + 0.5, targetY, targetZ + 0.5), false);
     }
 
     public void unregister() {

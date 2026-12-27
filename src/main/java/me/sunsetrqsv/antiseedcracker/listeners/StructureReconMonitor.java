@@ -3,7 +3,9 @@ package me.sunsetrqsv.antiseedcracker.listeners;
 import io.papermc.paper.registry.RegistryAccess;
 import io.papermc.paper.registry.RegistryKey;
 import me.sunsetrqsv.antiseedcracker.AntiSeedCrackerPlugin;
+import me.sunsetrqsv.antiseedcracker.api.event.ReconAlertEvent;
 import me.sunsetrqsv.antiseedcracker.database.DatabaseManager;
+import org.bukkit.Bukkit;
 import org.bukkit.Chunk;
 import org.bukkit.GameMode;
 import org.bukkit.Material;
@@ -31,41 +33,104 @@ import java.util.Collection;
 import java.util.Deque;
 import java.util.HashSet;
 import java.util.Iterator;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicInteger;
 
 /**
- * Passive, alert-only structure reconnaissance monitor with zero gameplay friction.
- * Combines structure count, canonical distinct-type diversity, SeedCrackerX information-gain bit
- * weights, path straightness (tortuosity) with cardinal/diagonal highway discounting, and targeted
- * navigation-item discounting (holding Eye of Ender discounts only strongholds; holding a map
- * halves bit weights instead of blindly disabling monitoring).
+ * Passive, strictly alert-only <b>Recon Intelligence 2.0</b> monitor with zero gameplay friction.
+ *
+ * <p>Evaluates sliding-window structure visits using an explainable four-factor mathematical model:
+ * <ul>
+ *   <li><b>Information Gain ({@code G_info}, 40%)</b>: Dual SeedCrackerX liftable ({@code B_lift/40})
+ *       and regular ({@code B_reg/32}) bit accumulators plus raw Shannon placement entropy.</li>
+ *   <li><b>Canonical Diversity ({@code D_norm}, 25%)</b>: Distinct canonical structure classes
+ *       (collapsing biome variants like {@code village_*} and {@code shipwreck_beached}).</li>
+ *   <li><b>Non-Highway Kinematics ({@code K_kin}, 20%)</b>: Combines inverse path straightness
+ *       {@code (1 - S)} and rotation-invariant circular heading entropy {@code H_tilde} centered on
+ *       the player's mean resultant heading so straight Elytra/boat highways score near {@code 0}.</li>
+ *   <li><b>Temporal Discovery Rate ({@code Phi_lambda}, 15%)</b>: Structures discovered per minute.</li>
+ * </ul>
+ *
+ * <p>Stores zero Bukkit entity/world references in telemetry maps and caps offline inspection
+ * snapshots to {@value #MAX_OFFLINE_SNAPSHOTS} entries ({@value #OFFLINE_SNAPSHOT_TTL_MS} ms TTL),
+ * making {@code /asc inspect <player>} 100% Folia cross-region safe and immune to OOM.
  */
 public final class StructureReconMonitor implements Listener {
 
-    private static final int    MAX_VISITED_PER_PLAYER         = 512;
-    private static final int    MAX_CACHED_CHUNKS_PER_WORLD    = 16_384;
-    private static final int    NETHER_ROOF_Y                  = 128;
-    private static final double MAX_CONTINUOUS_STEP_BLOCKS     = 32.0;
-    private static final double HIGHWAY_STRAIGHTNESS_THRESHOLD = 0.94;
-    private static final double HIGHWAY_ANGLE_TOLERANCE_DEG    = 5.0;
-    private static final int    HIGHWAY_MIN_BITS_TO_ALERT      = 48;
+    public enum ReconTier {
+        NORMAL,
+        ELEVATED,
+        SUSPICIOUS
+    }
+
+    public record VisitSample(
+            long timestampMs,
+            String canonicalType,
+            int x,
+            int z,
+            double liftableBits,
+            double regularBits,
+            double shannonBits
+    ) {}
+
+    public record ReconEvaluation(
+            ReconTier tier,
+            double score,
+            int visitCount,
+            int distinctTypes,
+            List<String> canonicalTypes,
+            double liftableBits,
+            double regularBits,
+            double shannonBits,
+            double infoGainComponent,
+            double diversityComponent,
+            double kinematicsComponent,
+            double temporalComponent,
+            double straightness,
+            double headingEntropyNormalized,
+            double kinematicsFactor,
+            double ratePerMin,
+            int navDiscounts,
+            int teleportGraces
+    ) {}
+
+    public record PlayerInspectSnapshot(
+            UUID playerId,
+            String playerName,
+            long capturedAtMs,
+            int totalAlerts,
+            boolean online,
+            ReconEvaluation evaluation
+    ) {}
+
+    private static final int  MAX_VISITED_PER_PLAYER       = 512;
+    private static final int  MAX_HISTORY_PER_PLAYER       = 64;
+    private static final int  MAX_CACHED_CHUNKS_PER_WORLD  = 16_384;
+    private static final int  MAX_OFFLINE_SNAPSHOTS        = 128;
+    private static final long OFFLINE_SNAPSHOT_TTL_MS      = 15L * 60L * 1000L;
+    private static final int  NETHER_ROOF_Y                = 128;
+    private static final double MAX_CONTINUOUS_STEP_BLOCKS = 32.0;
 
     private record StructureId(UUID worldUid, String structureKey, int minX, int minZ) {}
-    private record TimedVisit(long timestampMs, String structureKey, int x, int z, int bitWeight) {}
 
     private final AntiSeedCrackerPlugin plugin;
     private final Registry<Structure> structureRegistry;
     private final Set<Structure> trackedStructures;
 
     private final Map<UUID, Set<StructureId>>             visitedStructures = new ConcurrentHashMap<>();
-    private final Map<UUID, Deque<TimedVisit>>            visitHistory      = new ConcurrentHashMap<>();
+    private final Map<UUID, Deque<VisitSample>>           visitHistory      = new ConcurrentHashMap<>();
     private final Map<UUID, Long>                         lastAlertMs       = new ConcurrentHashMap<>();
     private final Map<UUID, Long>                         teleportGraceEnd  = new ConcurrentHashMap<>();
+    private final Map<UUID, AtomicInteger>                navDiscountCounts = new ConcurrentHashMap<>();
+    private final Map<UUID, AtomicInteger>                tpGraceCounts     = new ConcurrentHashMap<>();
+    private final Map<UUID, AtomicInteger>                alertCounts       = new ConcurrentHashMap<>();
+    private final Map<UUID, PlayerInspectSnapshot>        latestSnapshots   = new ConcurrentHashMap<>();
     private final Map<UUID, Map<Long, List<StructureId>>> chunkCache        = new ConcurrentHashMap<>();
 
     public StructureReconMonitor(AntiSeedCrackerPlugin plugin) {
@@ -101,12 +166,13 @@ public final class StructureReconMonitor implements Listener {
         if (cause == TeleportCause.NETHER_PORTAL
                 || cause == TeleportCause.END_PORTAL
                 || cause == TeleportCause.END_GATEWAY
-                || cause == TeleportCause.CHORUS_FRUIT
+                || cause == TeleportCause.CONSUMABLE_EFFECT
                 || cause == TeleportCause.ENDER_PEARL
                 || cause == TeleportCause.COMMAND
                 || cause == TeleportCause.PLUGIN) {
-            teleportGraceEnd.put(event.getPlayer().getUniqueId(),
-                    System.currentTimeMillis() + (graceSec * 1000L));
+            UUID uuid = event.getPlayer().getUniqueId();
+            teleportGraceEnd.put(uuid, System.currentTimeMillis() + (graceSec * 1000L));
+            tpGraceCounts.computeIfAbsent(uuid, k -> new AtomicInteger()).incrementAndGet();
         }
     }
 
@@ -158,6 +224,7 @@ public final class StructureReconMonitor implements Listener {
                 worldUid, k -> new ConcurrentHashMap<>());
         List<StructureId> found = worldCache.get(chunkKey);
         if (found == null) {
+            if (!Bukkit.isOwnedByCurrentRegion(to)) return;
             if (!toWorld.isChunkLoaded(toChunkX, toChunkZ)) return;
             Chunk chunk = to.getChunk();
             Collection<GeneratedStructure> structures;
@@ -195,6 +262,7 @@ public final class StructureReconMonitor implements Listener {
         List<StructureId> newlyVisited = new ArrayList<>();
         for (StructureId id : found) {
             if (holdingEye && "stronghold".equalsIgnoreCase(id.structureKey())) {
+                navDiscountCounts.computeIfAbsent(uuid, k -> new AtomicInteger()).incrementAndGet();
                 continue;
             }
             if (visited.add(id)) {
@@ -210,54 +278,55 @@ public final class StructureReconMonitor implements Listener {
         long now              = System.currentTimeMillis();
         long windowStart      = now - (windowSeconds * 1000L);
 
-        Deque<TimedVisit> history = visitHistory.computeIfAbsent(uuid, k -> new ArrayDeque<>());
-        boolean flagged = false;
-        int visitCount = 0;
-        int distinctTypeCount = 0;
-        int totalBits = 0;
-        double straightness = 0.0;
+        Deque<VisitSample> history = visitHistory.computeIfAbsent(uuid, k -> new ArrayDeque<>());
+        ReconEvaluation flaggedEval = null;
 
         synchronized (history) {
             for (StructureId id : newlyVisited) {
-                int weight = structureBitWeight(id.structureKey());
+                String canonical = canonicalStructureCategory(id.structureKey());
+                double mult = holdingMap ? 0.5 : 1.0;
                 if (holdingMap) {
-                    weight = Math.max(1, weight / 2);
+                    navDiscountCounts.computeIfAbsent(uuid, k -> new AtomicInteger()).incrementAndGet();
                 }
-                history.addLast(new TimedVisit(
-                        now, canonicalStructureCategory(id.structureKey()), id.minX(), id.minZ(), weight));
+                history.addLast(new VisitSample(
+                        now,
+                        canonical,
+                        id.minX(),
+                        id.minZ(),
+                        liftableBitWeight(canonical) * mult,
+                        regularBitWeight(canonical) * mult,
+                        shannonBitWeight(canonical) * mult
+                ));
+                while (history.size() > MAX_HISTORY_PER_PLAYER) {
+                    history.pollFirst();
+                }
             }
             while (!history.isEmpty() && history.peekFirst().timestampMs() < windowStart) {
                 history.pollFirst();
             }
-            if (history.size() >= threshold) {
-                Set<String> typesInWindow = new HashSet<>();
-                List<int[]> coords = new ArrayList<>(history.size());
-                int bits = 0;
-                for (TimedVisit v : history) {
-                    typesInWindow.add(v.structureKey());
-                    coords.add(new int[]{v.x(), v.z()});
-                    bits += v.bitWeight();
-                }
-                distinctTypeCount = typesInWindow.size();
-                if (distinctTypeCount >= minDistinctTypes) {
-                    double pathS = computePathStraightness(coords);
-                    boolean onHighway = isHighwayTraversal(coords, pathS);
-                    if (!onHighway || bits >= HIGHWAY_MIN_BITS_TO_ALERT) {
-                        Long prevAlert = lastAlertMs.get(uuid);
-                        if (prevAlert == null || (now - prevAlert) >= cooldownMs) {
-                            lastAlertMs.put(uuid, now);
-                            visitCount = history.size();
-                            totalBits = bits;
-                            straightness = pathS;
-                            history.clear();
-                            flagged = true;
-                        }
-                    }
+
+            int navDiscounts = readCounter(navDiscountCounts, uuid);
+            int tpGraces = readCounter(tpGraceCounts, uuid);
+            ReconEvaluation eval = evaluateVisits(new ArrayList<>(history), navDiscounts, tpGraces);
+
+            int currentAlerts = readCounter(alertCounts, uuid);
+            storeSnapshot(uuid, player.getName(), now, currentAlerts, true, eval);
+
+            boolean meetsConfigGates = eval.visitCount() >= threshold
+                    && eval.distinctTypes() >= minDistinctTypes;
+            if (eval.tier() == ReconTier.SUSPICIOUS && meetsConfigGates) {
+                Long prevAlert = lastAlertMs.get(uuid);
+                if (prevAlert == null || (now - prevAlert) >= cooldownMs) {
+                    lastAlertMs.put(uuid, now);
+                    int updatedAlerts = alertCounts.computeIfAbsent(uuid, k -> new AtomicInteger()).incrementAndGet();
+                    storeSnapshot(uuid, player.getName(), now, updatedAlerts, true, eval);
+                    history.clear();
+                    flaggedEval = eval;
                 }
             }
         }
-        if (flagged) {
-            flagPlayer(player, visitCount, distinctTypeCount, windowSeconds, totalBits, straightness);
+        if (flaggedEval != null) {
+            flagPlayer(player, windowSeconds, flaggedEval);
         }
     }
 
@@ -266,6 +335,132 @@ public final class StructureReconMonitor implements Listener {
         Map<Long, List<StructureId>> worldCache = chunkCache.get(event.getWorld().getUID());
         if (worldCache == null) return;
         worldCache.remove(packChunkKey(event.getChunk().getX(), event.getChunk().getZ()));
+    }
+
+    /**
+     * Thread-safe, zero-region-access inspection lookup for {@code /asc inspect <PlayerName>}.
+     * Safe to call from any Folia region thread or console.
+     */
+    public PlayerInspectSnapshot inspectPlayer(UUID uuid, String fallbackName) {
+        pruneExpiredSnapshots();
+        if (uuid != null) {
+            PlayerInspectSnapshot snap = latestSnapshots.get(uuid);
+            if (snap != null) return snap;
+        }
+        if (fallbackName != null && !fallbackName.isBlank()) {
+            for (PlayerInspectSnapshot snap : latestSnapshots.values()) {
+                if (snap.playerName().equalsIgnoreCase(fallbackName)) {
+                    return snap;
+                }
+            }
+        }
+        return null;
+    }
+
+    private void storeSnapshot(UUID uuid, String name, long now, int alerts, boolean online, ReconEvaluation eval) {
+        if (latestSnapshots.size() >= MAX_OFFLINE_SNAPSHOTS && !latestSnapshots.containsKey(uuid)) {
+            pruneExpiredSnapshots();
+            if (latestSnapshots.size() >= MAX_OFFLINE_SNAPSHOTS) {
+                evictOldestOfflineSnapshot();
+            }
+        }
+        latestSnapshots.put(uuid, new PlayerInspectSnapshot(uuid, name, now, alerts, online, eval));
+    }
+
+    private void pruneExpiredSnapshots() {
+        long cutoff = System.currentTimeMillis() - OFFLINE_SNAPSHOT_TTL_MS;
+        latestSnapshots.entrySet().removeIf(e -> !e.getValue().online() && e.getValue().capturedAtMs() < cutoff);
+    }
+
+    private void evictOldestOfflineSnapshot() {
+        UUID oldestKey = null;
+        long oldestTime = Long.MAX_VALUE;
+        for (Map.Entry<UUID, PlayerInspectSnapshot> entry : latestSnapshots.entrySet()) {
+            if (!entry.getValue().online() && entry.getValue().capturedAtMs() < oldestTime) {
+                oldestTime = entry.getValue().capturedAtMs();
+                oldestKey = entry.getKey();
+            }
+        }
+        if (oldestKey != null) {
+            latestSnapshots.remove(oldestKey);
+        }
+    }
+
+    /**
+     * Pure, deterministic Recon Intelligence 2.0 mathematical evaluator.
+     * Shared by live tracking, {@code /asc verify} self-tests, and JUnit 5 verification tests.
+     */
+    public static ReconEvaluation evaluateVisits(List<VisitSample> visits, int navDiscounts, int teleportGraces) {
+        if (visits == null || visits.isEmpty()) {
+            return new ReconEvaluation(
+                    ReconTier.NORMAL, 0.0, 0, 0, List.of(),
+                    0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+                    0.0, 0.0, 0.0, 0.0, navDiscounts, teleportGraces
+            );
+        }
+
+        int n = visits.size();
+        Set<String> canonicalSet = new LinkedHashSet<>();
+        List<int[]> coords = new ArrayList<>(n);
+        double liftBits = 0.0;
+        double regBits = 0.0;
+        double shannonBits = 0.0;
+        long minTs = Long.MAX_VALUE;
+        long maxTs = Long.MIN_VALUE;
+
+        for (VisitSample v : visits) {
+            canonicalSet.add(v.canonicalType());
+            coords.add(new int[]{v.x(), v.z()});
+            liftBits += v.liftableBits();
+            regBits += v.regularBits();
+            shannonBits += v.shannonBits();
+            if (v.timestampMs() < minTs) minTs = v.timestampMs();
+            if (v.timestampMs() > maxTs) maxTs = v.timestampMs();
+        }
+
+        int d = canonicalSet.size();
+        double gInfo = clamp01(Math.max(liftBits / 40.0, regBits / 32.0));
+        double dNorm = clamp01((d - 1.0) / 4.0);
+
+        double straightness = computePathStraightness(coords);
+        double headingEntropyNorm = computeNormalizedHeadingEntropy(coords);
+        double kKin = clamp01(0.50 * (1.0 - straightness) + 0.50 * headingEntropyNorm);
+
+        double spanMinutes = Math.max((maxTs - minTs) / 60_000.0, 1.0);
+        double ratePerMin = n / spanMinutes;
+        double phiLambda = clamp01((ratePerMin - 0.10) / 0.40);
+
+        double infoComp = 40.0 * gInfo;
+        double divComp  = 25.0 * dNorm;
+        double kinComp  = 20.0 * kKin;
+        double tmpComp  = 15.0 * phiLambda;
+        double score    = infoComp + divComp + kinComp + tmpComp;
+
+        ReconTier tier;
+        if (score < 45.0 || n < 3 || (d <= 2 && kKin < 0.35)) {
+            tier = ReconTier.NORMAL;
+        } else if (score >= 70.0 && d >= 4 && (liftBits >= 32.0 || regBits >= 24.0) && kKin >= 0.45) {
+            tier = ReconTier.SUSPICIOUS;
+        } else {
+            tier = ReconTier.ELEVATED;
+        }
+
+        return new ReconEvaluation(
+                tier, score, n, d, List.copyOf(canonicalSet),
+                liftBits, regBits, shannonBits,
+                infoComp, divComp, kinComp, tmpComp,
+                straightness, headingEntropyNorm, kKin, ratePerMin,
+                navDiscounts, teleportGraces
+        );
+    }
+
+    private static int readCounter(Map<UUID, AtomicInteger> map, UUID uuid) {
+        AtomicInteger counter = map.get(uuid);
+        return counter != null ? counter.get() : 0;
+    }
+
+    private static double clamp01(double v) {
+        return Math.max(0.0, Math.min(1.0, v));
     }
 
     private static <T> void evictQuarter(Set<T> set, int count) {
@@ -297,33 +492,74 @@ public final class StructureReconMonitor implements Listener {
     }
 
     /**
-     * Merges variant keys (e.g. {@code shipwreck} and {@code shipwreck_beached}) into one logical
-     * category so normal ocean boating does not falsely satisfy {@code min_distinct_types}.
+     * Merges biome/variant keys (e.g. {@code village_*}, {@code shipwreck_beached},
+     * {@code ocean_ruin_*}) into one logical placement set so normal exploration does not
+     * falsely inflate canonical diversity.
      */
-    static String canonicalStructureCategory(String structureKey) {
+    public static String canonicalStructureCategory(String structureKey) {
         if (structureKey == null) return "unknown";
         String key = structureKey.toLowerCase(Locale.ROOT);
+        int colon = key.indexOf(':');
+        if (colon >= 0) key = key.substring(colon + 1);
         if (key.equals("shipwreck_beached")) return "shipwreck";
+        if (key.startsWith("village_")) return "village";
+        if (key.startsWith("ocean_ruin_")) return "ocean_ruin";
+        if (key.equals("ocean_monument")) return "monument";
+        if (key.equals("jungle_temple")) return "jungle_pyramid";
+        if (key.equals("woodland_mansion")) return "mansion";
         return key;
     }
 
-    /** Approximate SeedCrackerX structure-seed information gain (bits) per distinct structure class. */
-    static int structureBitWeight(String structureKey) {
-        if (structureKey == null) return 6;
-        String key = structureKey.toLowerCase(Locale.ROOT);
-        return switch (key) {
-            case "swamp_hut", "desert_pyramid", "jungle_pyramid", "igloo",
-                 "monument", "pillager_outpost", "trial_chambers", "abandoned_camp" -> 9;
-            case "shipwreck", "shipwreck_beached", "mansion", "woodland_mansion", "nether_fossil" -> 8;
-            default -> 6;
+    /** SeedCrackerX liftable structure-seed bit contribution (target >= 40 bits). */
+    public static double liftableBitWeight(String canonicalKey) {
+        if (canonicalKey == null) return 0.0;
+        return switch (canonicalKey) {
+            case "desert_pyramid", "igloo", "jungle_pyramid", "swamp_hut",
+                 "pillager_outpost", "abandoned_camp" -> 9.0;
+            case "shipwreck" -> 8.0;
+            default -> 0.0;
         };
+    }
+
+    /** SeedCrackerX regular structure-seed bit contribution (target >= 32 bits). */
+    public static double regularBitWeight(String canonicalKey) {
+        if (canonicalKey == null) return 0.0;
+        return switch (canonicalKey) {
+            case "desert_pyramid", "igloo", "jungle_pyramid", "swamp_hut",
+                 "monument", "abandoned_camp" -> 9.0;
+            case "shipwreck" -> 8.0;
+            case "end_city" -> 6.0;
+            default -> 0.0;
+        };
+    }
+
+    /** Exact Shannon placement entropy H(c) in bits for vanilla random_spread placement sets. */
+    public static double shannonBitWeight(String canonicalKey) {
+        if (canonicalKey == null) return 6.0;
+        return switch (canonicalKey) {
+            case "mansion" -> 11.26;
+            case "village" -> 9.40;
+            case "desert_pyramid", "igloo", "jungle_pyramid", "swamp_hut",
+                 "pillager_outpost", "abandoned_camp" -> 9.17;
+            case "monument" -> 8.95;
+            case "trial_chambers" -> 8.92;
+            case "shipwreck" -> 8.64;
+            case "end_city" -> 5.80;
+            default -> 6.00;
+        };
+    }
+
+    /** Legacy helper retained for backward test compatibility. */
+    static int structureBitWeight(String structureKey) {
+        String c = canonicalStructureCategory(structureKey);
+        return (int) Math.round(Math.max(liftableBitWeight(c), Math.max(regularBitWeight(c), 6.0)));
     }
 
     /**
      * Computes path straightness {@code S = ||p_k - p_0|| / sum(||p_{i+1} - p_i||)} in {@code [0, 1]}.
      * Straight highway flights approach {@code 1.0}; intentional structure-hopping zigzags drop lower.
      */
-    static double computePathStraightness(List<int[]> coords) {
+    public static double computePathStraightness(List<int[]> coords) {
         if (coords == null || coords.size() < 2) return 0.0;
         double totalDist = 0.0;
         for (int i = 1; i < coords.size(); i++) {
@@ -338,34 +574,87 @@ public final class StructureReconMonitor implements Listener {
         return Math.min(1.0, netDist / totalDist);
     }
 
+    /**
+     * Computes rotation-invariant circular heading entropy {@code H_tilde in [0, 1]} across 8 octants
+     * centered on the mean resultant heading {@code theta_bar}, eliminating cardinal bin-boundary
+     * aliasing on straight highways.
+     */
+    public static double computeNormalizedHeadingEntropy(List<int[]> coords) {
+        if (coords == null || coords.size() < 3) return 0.0;
+        double sumDx = 0.0;
+        double sumDz = 0.0;
+        List<double[]> steps = new ArrayList<>(coords.size() - 1);
+        for (int i = 1; i < coords.size(); i++) {
+            double dx = coords.get(i)[0] - coords.get(i - 1)[0];
+            double dz = coords.get(i)[1] - coords.get(i - 1)[1];
+            if (Math.hypot(dx, dz) >= 1.0) {
+                steps.add(new double[]{dx, dz});
+                sumDx += dx;
+                sumDz += dz;
+            }
+        }
+        int k = steps.size();
+        if (k < 2) return 0.0;
+
+        double meanTheta = Math.atan2(sumDz, sumDx);
+        int[] bins = new int[8];
+        for (double[] step : steps) {
+            double theta = Math.atan2(step[1], step[0]);
+            double delta = wrapAnglePi(theta - meanTheta);
+            double shifted = (delta + (Math.PI / 8.0)) % (2.0 * Math.PI);
+            if (shifted < 0.0) shifted += 2.0 * Math.PI;
+            int bin = (int) Math.floor(shifted / (Math.PI / 4.0)) & 7;
+            bins[bin]++;
+        }
+
+        double entropy = 0.0;
+        for (int count : bins) {
+            if (count > 0) {
+                double p = (double) count / k;
+                entropy -= p * (Math.log(p) / Math.log(2.0));
+            }
+        }
+        double maxEntropy = Math.log(Math.min(k, 8)) / Math.log(2.0);
+        if (maxEntropy <= 0.0) return 0.0;
+        return clamp01(entropy / maxEntropy);
+    }
+
+    private static double wrapAnglePi(double angle) {
+        double a = (angle + Math.PI) % (2.0 * Math.PI);
+        if (a < 0.0) a += 2.0 * Math.PI;
+        return a - Math.PI;
+    }
+
     static boolean isCardinalOrDiagonalAngle(double dx, double dz) {
         if (Math.hypot(dx, dz) < 1.0) return false;
         double deg = Math.toDegrees(Math.atan2(dz, dx));
         double mod = ((deg % 45.0) + 45.0) % 45.0;
         double distToMultiple = Math.min(mod, 45.0 - mod);
-        return distToMultiple <= HIGHWAY_ANGLE_TOLERANCE_DEG;
-    }
-
-    private static boolean isHighwayTraversal(List<int[]> coords, double straightness) {
-        if (coords.size() < 2 || straightness < HIGHWAY_STRAIGHTNESS_THRESHOLD) return false;
-        int[] first = coords.get(0);
-        int[] last = coords.get(coords.size() - 1);
-        return isCardinalOrDiagonalAngle(last[0] - first[0], last[1] - first[1]);
+        return distToMultiple <= 5.0;
     }
 
     private static long packChunkKey(int chunkX, int chunkZ) {
         return (((long) chunkX) << 32) ^ (chunkZ & 0xFFFFFFFFL);
     }
 
-    private void flagPlayer(Player player, int visits, int distinctTypes, int windowSeconds,
-                            int totalBits, double straightness) {
-        String summary = String.format(Locale.ROOT,
-                "%s visited %d structures across %d types in %ds (bits~%d, straightness=%.2f)",
-                player.getName(), visits, distinctTypes, windowSeconds, totalBits, straightness);
-        plugin.getLogger().warning("[AntiSeedCracker] Structure recon alert: " + summary
-                + " (alert-only; no automatic action taken).");
+    private void flagPlayer(Player player, int windowSeconds, ReconEvaluation eval) {
+        ReconAlertEvent alertEvent = new ReconAlertEvent(
+                player.getUniqueId(), player.getName(), player.getWorld().getName(), windowSeconds, eval);
+        plugin.getServer().getPluginManager().callEvent(alertEvent);
+        if (alertEvent.isCancelled()) {
+            return;
+        }
 
-        plugin.broadcastAlert("Structure recon: " + summary);
+        String summary = String.format(Locale.ROOT,
+                "%s [%s R=%.1f/100] %d visits across %d types in %ds (B_lift=%.0f B_reg=%.0f S=%.2f H=%.2f)",
+                player.getName(), eval.tier().name(), eval.score(),
+                eval.visitCount(), eval.distinctTypes(), windowSeconds,
+                eval.liftableBits(), eval.regularBits(),
+                eval.straightness(), eval.headingEntropyNormalized());
+        plugin.getLogger().warning("[AntiSeedCracker] Structure recon alert: " + summary
+                + " (alert-only; run '/asc inspect " + player.getName() + "').");
+
+        plugin.broadcastAlert("Structure recon: " + summary + " — /asc inspect " + player.getName());
 
         DatabaseManager db = plugin.getDatabaseManager();
         if (db != null && plugin.getPluginConfig().isDatabaseLogEvents()) {
@@ -379,6 +668,15 @@ public final class StructureReconMonitor implements Listener {
         visitHistory.remove(uuid);
         lastAlertMs.remove(uuid);
         teleportGraceEnd.remove(uuid);
+        navDiscountCounts.remove(uuid);
+        tpGraceCounts.remove(uuid);
+        alertCounts.remove(uuid);
+        PlayerInspectSnapshot existing = latestSnapshots.get(uuid);
+        if (existing != null) {
+            latestSnapshots.put(uuid, new PlayerInspectSnapshot(
+                    existing.playerId(), existing.playerName(), System.currentTimeMillis(),
+                    existing.totalAlerts(), false, existing.evaluation()));
+        }
     }
 
     public void forgetWorld(UUID worldUid) {
