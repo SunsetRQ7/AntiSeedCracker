@@ -1,8 +1,12 @@
 package me.sunsetrqsv.antiseedcracker.seed;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.UUID;
+import java.util.logging.Logger;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -14,6 +18,7 @@ final class SeedManagerTest {
         assertDoesNotThrow(() -> sm.assignSeed(null));
         assertDoesNotThrow(() -> sm.getOrCreateFakeSeed(null));
         assertDoesNotThrow(() -> sm.getOrCreateFakeSeed(null, true));
+        assertDoesNotThrow(() -> sm.getOrCreateFakeSeed(null, true, "world"));
         assertDoesNotThrow(() -> sm.rotateSeed(null));
         assertDoesNotThrow(() -> sm.removePlayer(null));
         assertNull(sm.getFakeStronghold(null));
@@ -23,7 +28,7 @@ final class SeedManagerTest {
     }
 
     @Test
-    void stealthModeReturnsStablePerBootSeedAcrossPlayers() {
+    void stealthModeReturnsStableSeedAcrossPlayers() {
         SeedManager sm = new SeedManager();
         UUID p1 = UUID.randomUUID();
         UUID p2 = UUID.randomUUID();
@@ -32,6 +37,43 @@ final class SeedManagerTest {
         long s2 = sm.getOrCreateFakeSeed(p2, true);
         assertEquals(s1, s2);
         assertEquals(0, sm.trackedCount());
+    }
+
+    @Test
+    void dimensionGroupKeepsVanillaTripletsIdenticalAndSeparatesMultiverseWorlds(@TempDir Path tempDir) {
+        Logger logger = Logger.getLogger("SeedManagerTest");
+        SeedManager firstBoot = new SeedManager(tempDir.toFile(), logger);
+        SeedManager secondBoot = new SeedManager(tempDir.toFile(), logger);
+
+        UUID p1 = UUID.randomUUID();
+        UUID p2 = UUID.randomUUID();
+
+        long overworld = firstBoot.getOrCreateFakeSeed(p1, true, "world");
+        long nether    = firstBoot.getOrCreateFakeSeed(p2, true, "world_nether");
+        long end       = firstBoot.getOrCreateFakeSeed(p1, true, "world_the_end");
+        long resource  = firstBoot.getOrCreateFakeSeed(p1, true, "resource");
+
+        assertEquals(overworld, nether, "Vanilla overworld and nether must share hashedSeed");
+        assertEquals(overworld, end, "Vanilla overworld and end must share hashedSeed");
+        assertNotEquals(overworld, resource, "Independent Multiverse worlds must have distinct hashedSeeds");
+
+        // Must survive server restart identically.
+        assertEquals(overworld, secondBoot.getOrCreateFakeSeed(p1, true, "world"));
+        assertEquals(resource, secondBoot.getOrCreateFakeSeed(p1, true, "resource"));
+    }
+
+    @Test
+    void persistentSecretKeyKeepsStealthSeedStableAcrossRestarts(@TempDir Path tempDir) throws Exception {
+        Logger logger = Logger.getLogger("SeedManagerTest");
+        SeedManager firstBoot = new SeedManager(tempDir.toFile(), logger);
+        SeedManager secondBoot = new SeedManager(tempDir.toFile(), logger);
+
+        UUID player = UUID.randomUUID();
+        assertTrue(Files.isRegularFile(tempDir.resolve("secret.key")));
+        assertEquals(32, Files.size(tempDir.resolve("secret.key")));
+        assertEquals(firstBoot.getSessionSalt(), secondBoot.getSessionSalt());
+        assertEquals(firstBoot.getOrCreateFakeSeed(player, true),
+                secondBoot.getOrCreateFakeSeed(player, true));
     }
 
     @Test

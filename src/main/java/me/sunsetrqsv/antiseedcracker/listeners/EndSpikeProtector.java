@@ -23,11 +23,11 @@ import org.bukkit.event.entity.EntityPlaceEvent;
 import org.bukkit.event.world.WorldLoadEvent;
 import org.bukkit.persistence.PersistentDataType;
 
-import java.security.SecureRandom;
 import java.util.Arrays;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.atomic.AtomicInteger;
 
 /**
@@ -40,8 +40,6 @@ public final class EndSpikeProtector implements Listener {
     private static final int[] VANILLA_HEIGHTS = {76, 79, 82, 85, 88, 91, 94, 97, 100, 103};
     private static final int CAP_MIN = 65;
     private static final int CAP_MAX = 120;
-
-    private static final SecureRandom RNG = new SecureRandom();
 
     private final AntiSeedCrackerPlugin plugin;
     private final NamespacedKey modifiedKey;
@@ -106,8 +104,9 @@ public final class EndSpikeProtector implements Listener {
         if (alreadyModified) return;
 
         int[] targetHeights = Arrays.copyOf(VANILLA_HEIGHTS, VANILLA_HEIGHTS.length);
+        ThreadLocalRandom rng = ThreadLocalRandom.current();
         for (int i = targetHeights.length - 1; i > 0; i--) {
-            int j = RNG.nextInt(i + 1);
+            int j = rng.nextInt(i + 1);
             int tmp = targetHeights[i];
             targetHeights[i] = targetHeights[j];
             targetHeights[j] = tmp;

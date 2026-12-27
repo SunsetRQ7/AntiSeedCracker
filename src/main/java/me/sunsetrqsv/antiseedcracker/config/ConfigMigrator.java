@@ -10,16 +10,18 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
+import java.util.List;
 import java.util.logging.Logger;
 
 /**
- * Non-destructive config migrator for upgrades from legacy 3.x/4.x installations to 5.0.0.
- * Creates a timestamped backup before adding missing keys, replaces the legacy Modrinth ID
- * placeholder, and writes atomically so customized values are never lost.
+ * Non-destructive config migrator for upgrades from legacy 3.x/4.x/5.x installations to 5.4.0.
+ * Creates a timestamped backup before adding missing keys, copies default comments onto newly
+ * added keys, replaces the legacy Modrinth ID placeholder, and writes atomically via a unique
+ * temp file so customized values are never lost.
  */
 public final class ConfigMigrator {
 
-    public static final int CURRENT_VERSION = 5;
+    public static final int CURRENT_VERSION = 6;
     static final String LEGACY_MODRINTH_PLACEHOLDER = "YOUR_MODRINTH_PROJECT_ID";
     static final String REAL_MODRINTH_ID            = "gQUW81Bf";
 
@@ -42,6 +44,7 @@ public final class ConfigMigrator {
         YamlConfiguration defaults = YamlConfiguration.loadConfiguration(
                 new InputStreamReader(defaultConfigStream, StandardCharsets.UTF_8));
 
+        Path tmpPath = null;
         try {
             Path cfgPath = configFile.toPath();
             Path backupPath = cfgPath.resolveSibling(
@@ -51,6 +54,7 @@ public final class ConfigMigrator {
             for (String key : defaults.getKeys(true)) {
                 if (!defaults.isConfigurationSection(key) && !current.contains(key)) {
                     current.set(key, defaults.get(key));
+                    copyCommentsIfPresent(defaults, current, key);
                 }
             }
 
@@ -59,7 +63,8 @@ public final class ConfigMigrator {
             }
             current.set("config_version", CURRENT_VERSION);
 
-            Path tmpPath = cfgPath.resolveSibling("config.yml.tmp");
+            Path parentDir = cfgPath.getParent();
+            tmpPath = Files.createTempFile(parentDir != null ? parentDir : Path.of("."), "config-", ".yml.tmp");
             current.save(tmpPath.toFile());
             try {
                 Files.move(tmpPath, cfgPath,
@@ -67,6 +72,7 @@ public final class ConfigMigrator {
             } catch (IOException atomicUnsupported) {
                 Files.move(tmpPath, cfgPath, StandardCopyOption.REPLACE_EXISTING);
             }
+            tmpPath = null;
 
             if (logger != null) {
                 logger.info("[AntiSeedCracker] Migrated config.yml from v" + existingVersion
@@ -74,10 +80,28 @@ public final class ConfigMigrator {
             }
             return true;
         } catch (IOException e) {
+            if (tmpPath != null) {
+                try {
+                    Files.deleteIfExists(tmpPath);
+                } catch (IOException ignored) { }
+            }
             if (logger != null) {
                 logger.warning("[AntiSeedCracker] Config migration skipped due to I/O error: " + e.getMessage());
             }
             return false;
         }
+    }
+
+    private static void copyCommentsIfPresent(YamlConfiguration defaults, YamlConfiguration current, String key) {
+        try {
+            List<String> comments = defaults.getComments(key);
+            if (!comments.isEmpty()) {
+                current.setComments(key, comments);
+            }
+            List<String> inlineComments = defaults.getInlineComments(key);
+            if (!inlineComments.isEmpty()) {
+                current.setInlineComments(key, inlineComments);
+            }
+        } catch (Exception ignored) { }
     }
 }

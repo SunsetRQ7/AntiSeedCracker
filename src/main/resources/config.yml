@@ -1,4 +1,4 @@
-config_version: 5
+config_version: 6
 stealth_mode: true
 
 command_protection:
@@ -11,6 +11,14 @@ seed_obfuscation:
   intercept_respawn: true
   # Keep false so the spoofed hashedSeed stays stable across respawns instead of revealing spoofing.
   rotate_on_respawn: false
+
+coordinate_protection:
+  # Rewrites global sound event coordinates (Wither spawn 1023, Dragon death 1028, End Portal 1038)
+  # to the receiving player's location. Sounds play identically with zero gameplay impact.
+  spoof_global_sounds: true
+  # Masks distant thunder sound origins beyond the horizontal block radius below to stop base triangulation.
+  spoof_distant_thunder: true
+  thunder_max_unspoofed_distance: 128
 
 enchantment_rng:
   enabled: true

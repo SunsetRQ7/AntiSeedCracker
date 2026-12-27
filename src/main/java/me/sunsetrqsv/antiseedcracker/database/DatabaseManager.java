@@ -12,10 +12,13 @@ import java.nio.file.StandardOpenOption;
 import java.time.LocalDate;
 import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
+import java.util.Deque;
 import java.util.HashMap;
+import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -56,10 +59,12 @@ public final class DatabaseManager {
 
     public void close() {
         running = false;
-        if (writerThread != null) {
-            writerThread.interrupt();
+        Thread t = writerThread;
+        writerThread = null;
+        if (t != null) {
+            t.interrupt();
             try {
-                writerThread.join(5_000);
+                t.join(5_000);
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
             }
@@ -107,7 +112,10 @@ public final class DatabaseManager {
                         (a, b) -> a, LinkedHashMap::new));
     }
 
-    /** Returns up to {@code limit} most recent audit records across daily TSV log files, newest first. */
+    /**
+     * Returns up to {@code limit} most recent audit records across daily TSV log files, newest
+     * first, using a bounded streaming tail buffer so large log files never spike heap usage.
+     */
     public List<AuditRecord> getRecentEvents(int limit) {
         int capped = Math.max(1, Math.min(limit, 50));
         List<Path> files = new ArrayList<>();
@@ -121,24 +129,34 @@ public final class DatabaseManager {
 
         List<AuditRecord> result = new ArrayList<>(capped);
         for (Path file : files) {
-            if (result.size() >= capped) break;
-            try {
-                List<String> lines = Files.readAllLines(file, StandardCharsets.UTF_8);
-                for (int i = lines.size() - 1; i >= 0 && result.size() < capped; i--) {
-                    String line = lines.get(i);
+            int needed = capped - result.size();
+            if (needed <= 0) break;
+            Deque<String> tail = new ArrayDeque<>(needed);
+            try (BufferedReader br = Files.newBufferedReader(file, StandardCharsets.UTF_8)) {
+                String line;
+                while ((line = br.readLine()) != null) {
                     if (line.isBlank()) continue;
-                    String[] cols = line.split(SEP, 6);
-                    if (cols.length >= 6) {
-                        long ts;
-                        try {
-                            ts = Long.parseLong(cols[0]);
-                        } catch (NumberFormatException ignored) {
-                            ts = 0L;
-                        }
-                        result.add(new AuditRecord(ts, cols[1], cols[3], cols[4], cols[5]));
+                    if (tail.size() == needed) {
+                        tail.pollFirst();
                     }
+                    tail.addLast(line);
                 }
-            } catch (IOException ignored) { }
+            } catch (IOException ignored) {
+                continue;
+            }
+            Iterator<String> rev = tail.descendingIterator();
+            while (rev.hasNext() && result.size() < capped) {
+                String[] cols = rev.next().split(SEP, 6);
+                if (cols.length >= 6) {
+                    long ts;
+                    try {
+                        ts = Long.parseLong(cols[0]);
+                    } catch (NumberFormatException ignored) {
+                        ts = 0L;
+                    }
+                    result.add(new AuditRecord(ts, cols[1], cols[3], cols[4], cols[5]));
+                }
+            }
         }
         return result;
     }
@@ -256,6 +274,7 @@ public final class DatabaseManager {
         END_CITY_PROTECTED,
         ENCHANT_RNG_RANDOMIZED,
         STRUCTURE_RECON_FLAGGED,
-        COMMAND_PROBING_FLAGGED
+        COMMAND_PROBING_FLAGGED,
+        GLOBAL_SOUND_COORD_SPOOFED
     }
 }

@@ -5,6 +5,7 @@ import me.sunsetrqsv.antiseedcracker.database.DatabaseManager;
 import me.sunsetrqsv.antiseedcracker.util.CommandUtil;
 import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.format.NamedTextColor;
+import org.bukkit.Location;
 import org.bukkit.entity.Player;
 import org.bukkit.event.EventHandler;
 import org.bukkit.event.EventPriority;
@@ -12,10 +13,14 @@ import org.bukkit.event.HandlerList;
 import org.bukkit.event.Listener;
 import org.bukkit.event.player.PlayerCommandPreprocessEvent;
 import org.bukkit.event.player.PlayerJoinEvent;
+import org.bukkit.event.player.PlayerKickEvent;
+import org.bukkit.event.player.PlayerMoveEvent;
 import org.bukkit.event.player.PlayerQuitEvent;
+import org.bukkit.event.player.PlayerTeleportEvent;
 import org.bukkit.event.world.WorldUnloadEvent;
 
 import java.util.Locale;
+import java.util.UUID;
 import java.util.regex.Pattern;
 
 public final class PlayerSessionListener implements Listener {
@@ -39,14 +44,57 @@ public final class PlayerSessionListener implements Listener {
         initPlayer(event.getPlayer());
     }
 
+    @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
+    public void onPlayerTeleport(PlayerTeleportEvent event) {
+        syncCachedPosition(event.getPlayer(), event.getTo());
+    }
+
+    @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
+    public void onPlayerMove(PlayerMoveEvent event) {
+        if (!event.hasChangedBlock()) return;
+        Location from = event.getFrom();
+        Location to = event.getTo();
+        if ((from.getBlockX() >> 4) == (to.getBlockX() >> 4)
+                && (from.getBlockZ() >> 4) == (to.getBlockZ() >> 4)) {
+            return;
+        }
+        syncCachedPosition(event.getPlayer(), to);
+    }
+
     @EventHandler(priority = EventPriority.MONITOR)
     public void onPlayerQuit(PlayerQuitEvent event) {
-        plugin.getSeedManager().removePlayer(event.getPlayer().getUniqueId());
+        cleanupPlayer(event.getPlayer().getUniqueId());
+    }
+
+    @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
+    public void onPlayerKick(PlayerKickEvent event) {
+        cleanupPlayer(event.getPlayer().getUniqueId());
+    }
+
+    private void cleanupPlayer(UUID uuid) {
+        plugin.getSeedManager().removePlayer(uuid);
+        if (plugin.getEnchantmentPacketInterceptor() != null) {
+            plugin.getEnchantmentPacketInterceptor().removePlayer(uuid);
+        }
+        if (plugin.getGlobalSoundCoordInterceptor() != null) {
+            plugin.getGlobalSoundCoordInterceptor().removePlayer(uuid);
+        }
+        if (plugin.getEnchantmentRngProtector() != null) {
+            plugin.getEnchantmentRngProtector().removePlayer(uuid);
+        }
         if (plugin.getStructureReconMonitor() != null) {
-            plugin.getStructureReconMonitor().removePlayer(event.getPlayer().getUniqueId());
+            plugin.getStructureReconMonitor().removePlayer(uuid);
         }
         if (plugin.getCommandProtectionListener() != null) {
-            plugin.getCommandProtectionListener().removePlayer(event.getPlayer().getUniqueId());
+            plugin.getCommandProtectionListener().removePlayer(uuid);
+        }
+    }
+
+    private void syncCachedPosition(Player player, Location loc) {
+        var interceptor = plugin.getGlobalSoundCoordInterceptor();
+        if (interceptor != null && loc != null) {
+            interceptor.updatePlayerPosition(
+                    player.getUniqueId(), loc.getBlockX(), loc.getBlockY(), loc.getBlockZ());
         }
     }
 
@@ -64,6 +112,7 @@ public final class PlayerSessionListener implements Listener {
 
     public void initPlayer(Player player) {
         plugin.getSeedManager().getOrCreateFakeSeed(player.getUniqueId());
+        syncCachedPosition(player, player.getLocation());
 
         if (!plugin.getSeedManager().hasFakeStronghold(player.getUniqueId())) {
             plugin.getSeedManager().assignFakeStronghold(
@@ -121,7 +170,7 @@ public final class PlayerSessionListener implements Listener {
         if (LOCATE_PATTERN.matcher("/" + normalized).matches()) {
             return normalized;
         }
-        if (CommandUtil.startsWithWord(normalized, "execute")) {
+        if (CommandUtil.isWrapperCommand(normalized)) {
             String effective = CommandUtil.resolveExecuteTarget(normalized);
             if (effective != null
                     && !CommandUtil.DEPTH_EXCEEDED_SENTINEL.equals(effective)

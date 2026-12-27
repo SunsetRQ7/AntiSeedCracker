@@ -15,7 +15,7 @@ import static org.junit.jupiter.api.Assertions.*;
 final class ConfigMigratorTest {
 
     @Test
-    void migratesLegacy35ConfigPreservingCustomValuesAndFixingModrinthId(@TempDir Path tempDir) throws Exception {
+    void migratesLegacyConfigToV6PreservingCustomValuesAndFixingModrinthId(@TempDir Path tempDir) throws Exception {
         Path cfgFile = tempDir.resolve("config.yml");
         String legacyYaml = """
                 seed_obfuscation:
@@ -29,11 +29,15 @@ final class ConfigMigratorTest {
         Files.writeString(cfgFile, legacyYaml, StandardCharsets.UTF_8);
 
         String defaultYaml = """
-                config_version: 5
+                config_version: 6
                 stealth_mode: true
                 seed_obfuscation:
                   intercept_login: true
                   rotate_on_respawn: false
+                coordinate_protection:
+                  spoof_global_sounds: true
+                  spoof_distant_thunder: true
+                  thunder_max_unspoofed_distance: 128
                 update_checker:
                   enabled: true
                   modrinth_id: "gQUW81Bf"
@@ -54,13 +58,16 @@ final class ConfigMigratorTest {
                 .count();
         assertEquals(1, backups);
 
-        // Verify existing user choices were preserved while new keys & Modrinth ID were applied
+        // Verify existing user choices were preserved while new v6 keys & Modrinth ID were applied
         YamlConfiguration updated = YamlConfiguration.loadConfiguration(cfgFile.toFile());
-        assertEquals(5, updated.getInt("config_version"));
+        assertEquals(6, updated.getInt("config_version"));
         assertFalse(updated.getBoolean("seed_obfuscation.intercept_login"));
         assertEquals(9, updated.getInt("structure_recon_monitor.threshold"));
         assertEquals(5, updated.getInt("structure_recon_monitor.teleport_grace_seconds"));
         assertTrue(updated.getBoolean("stealth_mode"));
+        assertTrue(updated.getBoolean("coordinate_protection.spoof_global_sounds"));
+        assertTrue(updated.getBoolean("coordinate_protection.spoof_distant_thunder"));
+        assertEquals(128, updated.getInt("coordinate_protection.thunder_max_unspoofed_distance"));
         assertEquals("gQUW81Bf", updated.getString("update_checker.modrinth_id"));
 
         // Second run must be a no-op (idempotent)

@@ -1,5 +1,6 @@
 package me.sunsetrqsv.antiseedcracker.listeners;
 
+import com.destroystokyo.paper.event.server.AsyncTabCompleteEvent;
 import me.sunsetrqsv.antiseedcracker.AntiSeedCrackerPlugin;
 import me.sunsetrqsv.antiseedcracker.database.DatabaseManager;
 import me.sunsetrqsv.antiseedcracker.util.CommandUtil;
@@ -27,6 +28,7 @@ import java.util.concurrent.ConcurrentHashMap;
 public final class CommandProtectionListener implements Listener {
 
     private static final String PERM_BYPASS_SEED = "antiseedcracker.bypass.seed";
+    private static final String PERM_ADMIN_STATUS = "antiseedcracker.admin.status";
     private static final Component VANILLA_UNKNOWN_COMMAND =
             Component.translatable("command.unknown.command", NamedTextColor.RED);
 
@@ -94,7 +96,7 @@ public final class CommandProtectionListener implements Listener {
     public void onCommandSend(PlayerCommandSendEvent event) {
         Player player = event.getPlayer();
         var cfg = plugin.getPluginConfig();
-        boolean hideAdmin = cfg.isStealthMode() && !player.hasPermission("antiseedcracker.admin.status");
+        boolean hideAdmin = cfg.isStealthMode() && !player.hasPermission(PERM_ADMIN_STATUS);
         boolean hideSeed = !player.hasPermission(PERM_BYPASS_SEED);
         if (!hideAdmin && !hideSeed) return;
 
@@ -104,19 +106,58 @@ public final class CommandProtectionListener implements Listener {
                         || (hideAdmin && isAdminCommandLabel(cmd)));
     }
 
+    @EventHandler(priority = EventPriority.HIGH, ignoreCancelled = true)
+    public void onAsyncTabComplete(AsyncTabCompleteEvent event) {
+        if (!event.isCommand()) return;
+        if (!(event.getSender() instanceof Player player)) return;
+
+        var cfg = plugin.getPluginConfig();
+        boolean hideAdmin = cfg.isStealthMode() && !player.hasPermission(PERM_ADMIN_STATUS);
+        boolean hideSeed = !player.hasPermission(PERM_BYPASS_SEED);
+        if (!hideAdmin && !hideSeed) return;
+
+        String buffer = event.getBuffer();
+        if (buffer != null && !buffer.isBlank()) {
+            String trimmed = buffer.trim();
+            int firstSpace = trimmed.indexOf(' ');
+            String rootToken = firstSpace >= 0 ? trimmed.substring(0, firstSpace) : trimmed;
+            List<String> extra = cfg.getExtraBlockedCommands();
+            if ((hideSeed && (isBlockedLabel(rootToken, extra) || isBlocked(trimmed)))
+                    || (hideAdmin && isAdminCommandLabel(rootToken))) {
+                event.setCompletions(List.of());
+                event.setHandled(true);
+                return;
+            }
+        }
+
+        List<String> extra = cfg.getExtraBlockedCommands();
+        event.completions().removeIf(c -> {
+            String suggestion = c.suggestion();
+            return (hideSeed && isBlockedLabel(suggestion, extra))
+                    || (hideAdmin && isAdminCommandLabel(suggestion));
+        });
+    }
+
+    @EventHandler(priority = EventPriority.HIGH, ignoreCancelled = true)
+    public void onTabComplete(TabCompleteEvent event) {
+        if (!(event.getSender() instanceof Player player)) return;
+        var cfg = plugin.getPluginConfig();
+        boolean hideAdmin = cfg.isStealthMode() && !player.hasPermission(PERM_ADMIN_STATUS);
+        boolean hideSeed = !player.hasPermission(PERM_BYPASS_SEED);
+        if (!hideAdmin && !hideSeed) return;
+
+        List<String> extra = cfg.getExtraBlockedCommands();
+        event.getCompletions().removeIf(c ->
+                (hideSeed && isBlockedLabel(c, extra))
+                        || (hideAdmin && isAdminCommandLabel(c)));
+    }
+
     private static boolean isAdminCommandLabel(String label) {
         String lower = label.toLowerCase(Locale.ROOT);
         if (lower.startsWith("/")) lower = lower.substring(1);
         int colon = lower.indexOf(':');
         if (colon >= 0) lower = lower.substring(colon + 1);
         return lower.equals("asc") || lower.equals("antiseedcracker");
-    }
-
-    @EventHandler(priority = EventPriority.HIGH, ignoreCancelled = true)
-    public void onTabComplete(TabCompleteEvent event) {
-        if (event.getSender() instanceof Player p && p.hasPermission(PERM_BYPASS_SEED)) return;
-        List<String> extra = plugin.getPluginConfig().getExtraBlockedCommands();
-        event.getCompletions().removeIf(c -> isBlockedLabel(c, extra));
     }
 
     private static boolean isBlockedLabel(String label, List<String> extra) {
@@ -134,7 +175,7 @@ public final class CommandProtectionListener implements Listener {
         String normalized = CommandUtil.normalizeRoot(raw);
         if (isSeedCommandRoot(normalized) || isExtraBlockedCommand(normalized)) return true;
 
-        if (CommandUtil.startsWithWord(normalized, "execute")) {
+        if (CommandUtil.isWrapperCommand(normalized)) {
             String effective = CommandUtil.resolveExecuteTarget(normalized);
             if (CommandUtil.DEPTH_EXCEEDED_SENTINEL.equals(effective)) return true;
             if (effective != null) {

@@ -5,6 +5,7 @@ import org.bukkit.event.EventHandler;
 import org.bukkit.event.EventPriority;
 import org.bukkit.event.HandlerList;
 import org.bukkit.event.Listener;
+import org.bukkit.event.block.BlockDispenseLootEvent;
 import org.bukkit.event.world.LootGenerateEvent;
 import org.bukkit.inventory.ItemStack;
 
@@ -13,6 +14,12 @@ import java.util.Collections;
 import java.util.List;
 import java.util.concurrent.ThreadLocalRandom;
 
+/**
+ * Shuffles generated loot order to defeat loot-table RNG seed crackers without altering any item
+ * contents or quantities. Covers both chest/container generation (including chests broken with an
+ * axe where {@code getInventoryHolder()} is {@code null}) and Trial Chambers Vault / Trial Spawner
+ * drops via {@link BlockDispenseLootEvent}.
+ */
 public final class LootTableRngProtector implements Listener {
 
     private final AntiSeedCrackerPlugin plugin;
@@ -25,7 +32,7 @@ public final class LootTableRngProtector implements Listener {
     public void onLootGenerate(LootGenerateEvent event) {
         if (!plugin.getPluginConfig().isLootRngEnabled()) return;
         if (event.isPlugin()) return;
-        if (event.getInventoryHolder() == null || event.getLootTable() == null) return;
+        if (event.getLootTable() == null) return;
 
         List<ItemStack> loot = event.getLoot();
         if (loot == null || loot.size() <= 1) return;
@@ -36,6 +43,22 @@ public final class LootTableRngProtector implements Listener {
             List<ItemStack> mutable = new ArrayList<>(loot);
             Collections.shuffle(mutable, ThreadLocalRandom.current());
             event.setLoot(mutable);
+        }
+    }
+
+    @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = true)
+    public void onBlockDispenseLoot(BlockDispenseLootEvent event) {
+        if (!plugin.getPluginConfig().isLootRngEnabled()) return;
+
+        List<ItemStack> loot = event.getDispensedLoot();
+        if (loot == null || loot.size() <= 1) return;
+
+        try {
+            Collections.shuffle(loot, ThreadLocalRandom.current());
+        } catch (UnsupportedOperationException ignored) {
+            List<ItemStack> mutable = new ArrayList<>(loot);
+            Collections.shuffle(mutable, ThreadLocalRandom.current());
+            event.setDispensedLoot(mutable);
         }
     }
 

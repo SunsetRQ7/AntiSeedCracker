@@ -12,6 +12,13 @@ import me.sunsetrqsv.antiseedcracker.database.DatabaseManager;
 
 import java.util.UUID;
 
+/**
+ * Intercepts {@code RESPAWN} on MC 26.1-26.3 and replaces {@code hashedSeed} with a
+ * restart-stable dimension-group HMAC seed (or rotated seed if configured). Reads the
+ * destination world directly from {@link WrapperPlayServerRespawn#getWorldName()} instead of
+ * {@code player.getWorld()}, eliminating both the old-world seed mismatch during Multiverse
+ * world switches and cross-region Bukkit reads on the Netty thread.
+ */
 public final class RespawnPacketInterceptor extends PacketListenerAbstract {
 
     private final AntiSeedCrackerPlugin plugin;
@@ -33,24 +40,28 @@ public final class RespawnPacketInterceptor extends PacketListenerAbstract {
         UUID uuid = user != null ? user.getUUID() : null;
         String name = user != null && user.getName() != null ? user.getName() : "unknown";
 
-        long fakeSeed;
-        if (cfg.isRotateOnRespawn()) {
-            fakeSeed = uuid != null
-                    ? plugin.getSeedManager().rotateSeed(uuid)
-                    : plugin.getSeedManager().generateEphemeralSeed();
-        } else {
-            fakeSeed = plugin.getSeedManager().getOrCreateFakeSeed(uuid, cfg.isStealthMode());
-        }
-
         try {
             WrapperPlayServerRespawn wrapper = new WrapperPlayServerRespawn(event);
+            String worldName = wrapper.getWorldName().orElse(null);
+
+            long fakeSeed;
+            if (cfg.isRotateOnRespawn()) {
+                fakeSeed = uuid != null
+                        ? plugin.getSeedManager().rotateSeed(uuid)
+                        : plugin.getSeedManager().generateEphemeralSeed();
+            } else {
+                fakeSeed = plugin.getSeedManager().getOrCreateFakeSeed(uuid, cfg.isStealthMode(), worldName);
+            }
+
             wrapper.setHashedSeed(fakeSeed);
             event.markForReEncode(true);
 
             DatabaseManager db = plugin.getDatabaseManager();
             if (db != null && cfg.isDatabaseLogEvents()) {
                 db.logEvent(DatabaseManager.EventType.SEED_PACKET_SPOOFED,
-                        uuid != null ? uuid.toString() : "", name, "respawn", "RESPAWN hashedSeed spoofed");
+                        uuid != null ? uuid.toString() : "", name,
+                        worldName != null ? worldName : "respawn",
+                        "RESPAWN hashedSeed spoofed");
             }
         } catch (Exception e) {
             plugin.getLogger().warning("[AntiSeedCracker] Failed to spoof respawn seed for " + name + ": " + e.getMessage());

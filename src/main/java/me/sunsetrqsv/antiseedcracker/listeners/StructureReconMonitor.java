@@ -1,9 +1,12 @@
 package me.sunsetrqsv.antiseedcracker.listeners;
 
+import io.papermc.paper.registry.RegistryAccess;
+import io.papermc.paper.registry.RegistryKey;
 import me.sunsetrqsv.antiseedcracker.AntiSeedCrackerPlugin;
 import me.sunsetrqsv.antiseedcracker.database.DatabaseManager;
 import org.bukkit.Chunk;
 import org.bukkit.GameMode;
+import org.bukkit.Material;
 import org.bukkit.NamespacedKey;
 import org.bukkit.Registry;
 import org.bukkit.World;
@@ -18,6 +21,8 @@ import org.bukkit.event.player.PlayerTeleportEvent.TeleportCause;
 import org.bukkit.event.world.ChunkUnloadEvent;
 import org.bukkit.generator.structure.GeneratedStructure;
 import org.bukkit.generator.structure.Structure;
+import org.bukkit.inventory.ItemStack;
+import org.bukkit.inventory.PlayerInventory;
 import org.bukkit.util.BoundingBox;
 
 import java.util.ArrayDeque;
@@ -25,6 +30,7 @@ import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Deque;
 import java.util.HashSet;
+import java.util.Iterator;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -32,15 +38,28 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 
+/**
+ * Passive, alert-only structure reconnaissance monitor with zero gameplay friction.
+ * Combines structure count, canonical distinct-type diversity, SeedCrackerX information-gain bit
+ * weights, path straightness (tortuosity) with cardinal/diagonal highway discounting, and targeted
+ * navigation-item discounting (holding Eye of Ender discounts only strongholds; holding a map
+ * halves bit weights instead of blindly disabling monitoring).
+ */
 public final class StructureReconMonitor implements Listener {
 
-    private static final int MAX_VISITED_PER_PLAYER      = 512;
-    private static final int MAX_CACHED_CHUNKS_PER_WORLD = 16_384;
+    private static final int    MAX_VISITED_PER_PLAYER         = 512;
+    private static final int    MAX_CACHED_CHUNKS_PER_WORLD    = 16_384;
+    private static final int    NETHER_ROOF_Y                  = 128;
+    private static final double MAX_CONTINUOUS_STEP_BLOCKS     = 32.0;
+    private static final double HIGHWAY_STRAIGHTNESS_THRESHOLD = 0.94;
+    private static final double HIGHWAY_ANGLE_TOLERANCE_DEG    = 5.0;
+    private static final int    HIGHWAY_MIN_BITS_TO_ALERT      = 48;
 
     private record StructureId(UUID worldUid, String structureKey, int minX, int minZ) {}
-    private record TimedVisit(long timestampMs, String structureKey) {}
+    private record TimedVisit(long timestampMs, String structureKey, int x, int z, int bitWeight) {}
 
     private final AntiSeedCrackerPlugin plugin;
+    private final Registry<Structure> structureRegistry;
     private final Set<Structure> trackedStructures;
 
     private final Map<UUID, Set<StructureId>>             visitedStructures = new ConcurrentHashMap<>();
@@ -51,17 +70,19 @@ public final class StructureReconMonitor implements Listener {
 
     public StructureReconMonitor(AntiSeedCrackerPlugin plugin) {
         this.plugin = plugin;
+        this.structureRegistry = RegistryAccess.registryAccess().getRegistry(RegistryKey.STRUCTURE);
         this.trackedStructures = resolveTrackedStructures(
-                plugin, plugin.getPluginConfig().getStructureReconTrackedStructures());
+                plugin, structureRegistry, plugin.getPluginConfig().getStructureReconTrackedStructures());
     }
 
-    private static Set<Structure> resolveTrackedStructures(AntiSeedCrackerPlugin plugin, List<String> names) {
+    private static Set<Structure> resolveTrackedStructures(
+            AntiSeedCrackerPlugin plugin, Registry<Structure> registry, List<String> names) {
         Set<Structure> set = new HashSet<>();
         for (String name : names) {
             String key = name.trim().toLowerCase(Locale.ROOT);
             if (key.isEmpty()) continue;
             if (key.contains(":")) key = key.substring(key.indexOf(':') + 1);
-            Structure structure = Registry.STRUCTURE.get(NamespacedKey.minecraft(key));
+            Structure structure = registry.get(NamespacedKey.minecraft(key));
             if (structure == null) {
                 plugin.getLogger().warning("[AntiSeedCracker] Unknown tracked structure '" + name + "', skipping.");
                 continue;
@@ -80,6 +101,8 @@ public final class StructureReconMonitor implements Listener {
         if (cause == TeleportCause.NETHER_PORTAL
                 || cause == TeleportCause.END_PORTAL
                 || cause == TeleportCause.END_GATEWAY
+                || cause == TeleportCause.CHORUS_FRUIT
+                || cause == TeleportCause.ENDER_PEARL
                 || cause == TeleportCause.COMMAND
                 || cause == TeleportCause.PLUGIN) {
             teleportGraceEnd.put(event.getPlayer().getUniqueId(),
@@ -89,14 +112,30 @@ public final class StructureReconMonitor implements Listener {
 
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
     public void onMove(PlayerMoveEvent event) {
+        if (!event.hasChangedBlock()) return;
+
         var cfg = plugin.getPluginConfig();
         if (!cfg.isStructureReconMonitorEnabled()) return;
 
-        int fromChunkX = event.getFrom().getBlockX() >> 4;
-        int fromChunkZ = event.getFrom().getBlockZ() >> 4;
-        int toChunkX   = event.getTo().getBlockX() >> 4;
-        int toChunkZ   = event.getTo().getBlockZ() >> 4;
+        var from = event.getFrom();
+        var to   = event.getTo();
+        World toWorld = to.getWorld();
+        if (toWorld == null || from.getWorld() != toWorld) return;
+
+        int fromChunkX = from.getBlockX() >> 4;
+        int fromChunkZ = from.getBlockZ() >> 4;
+        int toChunkX   = to.getBlockX() >> 4;
+        int toChunkZ   = to.getBlockZ() >> 4;
         if (fromChunkX == toChunkX && fromChunkZ == toChunkZ) return;
+
+        // Ignore large discontinuous jumps (e.g. plugin warps, /rtp, waystones) and Nether roof travel.
+        if (Math.abs(from.getX() - to.getX()) > MAX_CONTINUOUS_STEP_BLOCKS
+                || Math.abs(from.getZ() - to.getZ()) > MAX_CONTINUOUS_STEP_BLOCKS) {
+            return;
+        }
+        if (toWorld.getEnvironment() == World.Environment.NETHER && to.getBlockY() >= NETHER_ROOF_Y) {
+            return;
+        }
 
         Player player = event.getPlayer();
         if (player.hasPermission("antiseedcracker.bypass.recon")) return;
@@ -109,8 +148,9 @@ public final class StructureReconMonitor implements Listener {
         Long graceUntil = teleportGraceEnd.get(uuid);
         if (graceUntil != null && System.currentTimeMillis() < graceUntil) return;
 
-        World toWorld = event.getTo().getWorld();
-        if (toWorld == null) return;
+        boolean holdingEye = isHoldingMaterial(player, Material.ENDER_EYE);
+        boolean holdingMap = isHoldingMap(player);
+
         UUID worldUid = toWorld.getUID();
         long chunkKey = packChunkKey(toChunkX, toChunkZ);
 
@@ -119,7 +159,7 @@ public final class StructureReconMonitor implements Listener {
         List<StructureId> found = worldCache.get(chunkKey);
         if (found == null) {
             if (!toWorld.isChunkLoaded(toChunkX, toChunkZ)) return;
-            Chunk chunk = event.getTo().getChunk();
+            Chunk chunk = to.getChunk();
             Collection<GeneratedStructure> structures;
             try {
                 structures = chunk.getStructures();
@@ -130,7 +170,7 @@ public final class StructureReconMonitor implements Listener {
             for (GeneratedStructure s : structures) {
                 if (trackedStructures.contains(s.getStructure())) {
                     BoundingBox bb = s.getBoundingBox();
-                    NamespacedKey regKey = Registry.STRUCTURE.getKey(s.getStructure());
+                    NamespacedKey regKey = structureRegistry.getKey(s.getStructure());
                     String key = regKey != null ? regKey.getKey() : s.getStructure().toString();
                     matches.add(new StructureId(
                             worldUid, key,
@@ -140,7 +180,7 @@ public final class StructureReconMonitor implements Listener {
             }
             found = matches.isEmpty() ? List.of() : List.copyOf(matches);
             if (worldCache.size() >= MAX_CACHED_CHUNKS_PER_WORLD) {
-                worldCache.clear();
+                evictQuarter(worldCache.keySet(), MAX_CACHED_CHUNKS_PER_WORLD / 4);
             }
             worldCache.put(chunkKey, found);
         }
@@ -149,16 +189,19 @@ public final class StructureReconMonitor implements Listener {
         Set<StructureId> visited = visitedStructures.computeIfAbsent(
                 uuid, k -> ConcurrentHashMap.newKeySet());
         if (visited.size() >= MAX_VISITED_PER_PLAYER) {
-            visited.clear();
+            evictQuarter(visited, MAX_VISITED_PER_PLAYER / 4);
         }
 
-        List<String> newlyVisitedTypes = new ArrayList<>();
+        List<StructureId> newlyVisited = new ArrayList<>();
         for (StructureId id : found) {
+            if (holdingEye && "stronghold".equalsIgnoreCase(id.structureKey())) {
+                continue;
+            }
             if (visited.add(id)) {
-                newlyVisitedTypes.add(id.structureKey());
+                newlyVisited.add(id);
             }
         }
-        if (newlyVisitedTypes.isEmpty()) return;
+        if (newlyVisited.isEmpty()) return;
 
         int  windowSeconds    = cfg.getStructureReconWindowSeconds();
         int  threshold        = cfg.getStructureReconThreshold();
@@ -169,33 +212,52 @@ public final class StructureReconMonitor implements Listener {
 
         Deque<TimedVisit> history = visitHistory.computeIfAbsent(uuid, k -> new ArrayDeque<>());
         boolean flagged = false;
+        int visitCount = 0;
         int distinctTypeCount = 0;
+        int totalBits = 0;
+        double straightness = 0.0;
 
         synchronized (history) {
-            for (String typeKey : newlyVisitedTypes) {
-                history.addLast(new TimedVisit(now, typeKey));
+            for (StructureId id : newlyVisited) {
+                int weight = structureBitWeight(id.structureKey());
+                if (holdingMap) {
+                    weight = Math.max(1, weight / 2);
+                }
+                history.addLast(new TimedVisit(
+                        now, canonicalStructureCategory(id.structureKey()), id.minX(), id.minZ(), weight));
             }
             while (!history.isEmpty() && history.peekFirst().timestampMs() < windowStart) {
                 history.pollFirst();
             }
             if (history.size() >= threshold) {
                 Set<String> typesInWindow = new HashSet<>();
+                List<int[]> coords = new ArrayList<>(history.size());
+                int bits = 0;
                 for (TimedVisit v : history) {
                     typesInWindow.add(v.structureKey());
+                    coords.add(new int[]{v.x(), v.z()});
+                    bits += v.bitWeight();
                 }
                 distinctTypeCount = typesInWindow.size();
                 if (distinctTypeCount >= minDistinctTypes) {
-                    Long prevAlert = lastAlertMs.get(uuid);
-                    if (prevAlert == null || (now - prevAlert) >= cooldownMs) {
-                        lastAlertMs.put(uuid, now);
-                        history.clear();
-                        flagged = true;
+                    double pathS = computePathStraightness(coords);
+                    boolean onHighway = isHighwayTraversal(coords, pathS);
+                    if (!onHighway || bits >= HIGHWAY_MIN_BITS_TO_ALERT) {
+                        Long prevAlert = lastAlertMs.get(uuid);
+                        if (prevAlert == null || (now - prevAlert) >= cooldownMs) {
+                            lastAlertMs.put(uuid, now);
+                            visitCount = history.size();
+                            totalBits = bits;
+                            straightness = pathS;
+                            history.clear();
+                            flagged = true;
+                        }
                     }
                 }
             }
         }
         if (flagged) {
-            flagPlayer(player, threshold, distinctTypeCount, windowSeconds);
+            flagPlayer(player, visitCount, distinctTypeCount, windowSeconds, totalBits, straightness);
         }
     }
 
@@ -206,13 +268,100 @@ public final class StructureReconMonitor implements Listener {
         worldCache.remove(packChunkKey(event.getChunk().getX(), event.getChunk().getZ()));
     }
 
+    private static <T> void evictQuarter(Set<T> set, int count) {
+        Iterator<T> it = set.iterator();
+        int removed = 0;
+        while (removed < count && it.hasNext()) {
+            it.next();
+            it.remove();
+            removed++;
+        }
+    }
+
+    private static boolean isHoldingMaterial(Player player, Material mat) {
+        PlayerInventory inv = player.getInventory();
+        ItemStack main = inv.getItemInMainHand();
+        ItemStack off = inv.getItemInOffHand();
+        return (main != null && main.getType() == mat) || (off != null && off.getType() == mat);
+    }
+
+    private static boolean isHoldingMap(Player player) {
+        PlayerInventory inv = player.getInventory();
+        return isMapStack(inv.getItemInMainHand()) || isMapStack(inv.getItemInOffHand());
+    }
+
+    private static boolean isMapStack(ItemStack stack) {
+        if (stack == null || stack.getType().isAir()) return false;
+        Material type = stack.getType();
+        return type == Material.FILLED_MAP || type.name().endsWith("_MAP");
+    }
+
+    /**
+     * Merges variant keys (e.g. {@code shipwreck} and {@code shipwreck_beached}) into one logical
+     * category so normal ocean boating does not falsely satisfy {@code min_distinct_types}.
+     */
+    static String canonicalStructureCategory(String structureKey) {
+        if (structureKey == null) return "unknown";
+        String key = structureKey.toLowerCase(Locale.ROOT);
+        if (key.equals("shipwreck_beached")) return "shipwreck";
+        return key;
+    }
+
+    /** Approximate SeedCrackerX structure-seed information gain (bits) per distinct structure class. */
+    static int structureBitWeight(String structureKey) {
+        if (structureKey == null) return 6;
+        String key = structureKey.toLowerCase(Locale.ROOT);
+        return switch (key) {
+            case "swamp_hut", "desert_pyramid", "jungle_pyramid", "igloo",
+                 "monument", "pillager_outpost", "trial_chambers", "abandoned_camp" -> 9;
+            case "shipwreck", "shipwreck_beached", "mansion", "woodland_mansion", "nether_fossil" -> 8;
+            default -> 6;
+        };
+    }
+
+    /**
+     * Computes path straightness {@code S = ||p_k - p_0|| / sum(||p_{i+1} - p_i||)} in {@code [0, 1]}.
+     * Straight highway flights approach {@code 1.0}; intentional structure-hopping zigzags drop lower.
+     */
+    static double computePathStraightness(List<int[]> coords) {
+        if (coords == null || coords.size() < 2) return 0.0;
+        double totalDist = 0.0;
+        for (int i = 1; i < coords.size(); i++) {
+            double dx = coords.get(i)[0] - coords.get(i - 1)[0];
+            double dz = coords.get(i)[1] - coords.get(i - 1)[1];
+            totalDist += Math.hypot(dx, dz);
+        }
+        if (totalDist < 1.0) return 0.0;
+        int[] first = coords.get(0);
+        int[] last = coords.get(coords.size() - 1);
+        double netDist = Math.hypot(last[0] - first[0], last[1] - first[1]);
+        return Math.min(1.0, netDist / totalDist);
+    }
+
+    static boolean isCardinalOrDiagonalAngle(double dx, double dz) {
+        if (Math.hypot(dx, dz) < 1.0) return false;
+        double deg = Math.toDegrees(Math.atan2(dz, dx));
+        double mod = ((deg % 45.0) + 45.0) % 45.0;
+        double distToMultiple = Math.min(mod, 45.0 - mod);
+        return distToMultiple <= HIGHWAY_ANGLE_TOLERANCE_DEG;
+    }
+
+    private static boolean isHighwayTraversal(List<int[]> coords, double straightness) {
+        if (coords.size() < 2 || straightness < HIGHWAY_STRAIGHTNESS_THRESHOLD) return false;
+        int[] first = coords.get(0);
+        int[] last = coords.get(coords.size() - 1);
+        return isCardinalOrDiagonalAngle(last[0] - first[0], last[1] - first[1]);
+    }
+
     private static long packChunkKey(int chunkX, int chunkZ) {
         return (((long) chunkX) << 32) ^ (chunkZ & 0xFFFFFFFFL);
     }
 
-    private void flagPlayer(Player player, int threshold, int distinctTypes, int windowSeconds) {
-        String summary = player.getName() + " visited " + threshold + "+ structures across "
-                + distinctTypes + " distinct types within " + windowSeconds + "s";
+    private void flagPlayer(Player player, int visits, int distinctTypes, int windowSeconds,
+                            int totalBits, double straightness) {
+        String summary = String.format(Locale.ROOT,
+                "%s visited %d structures across %d types in %ds (bits~%d, straightness=%.2f)",
+                player.getName(), visits, distinctTypes, windowSeconds, totalBits, straightness);
         plugin.getLogger().warning("[AntiSeedCracker] Structure recon alert: " + summary
                 + " (alert-only; no automatic action taken).");
 
@@ -234,6 +383,9 @@ public final class StructureReconMonitor implements Listener {
 
     public void forgetWorld(UUID worldUid) {
         chunkCache.remove(worldUid);
+        for (Set<StructureId> visited : visitedStructures.values()) {
+            visited.removeIf(id -> worldUid.equals(id.worldUid()));
+        }
     }
 
     public void unregister() {

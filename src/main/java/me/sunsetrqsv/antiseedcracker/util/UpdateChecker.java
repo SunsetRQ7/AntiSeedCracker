@@ -1,6 +1,8 @@
 package me.sunsetrqsv.antiseedcracker.util;
 
 import com.google.gson.JsonArray;
+import com.google.gson.JsonElement;
+import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import me.sunsetrqsv.antiseedcracker.AntiSeedCrackerPlugin;
 import me.sunsetrqsv.antiseedcracker.scheduler.FoliaSchedulerUtil;
@@ -12,10 +14,17 @@ import java.net.http.HttpResponse;
 import java.time.Duration;
 import java.util.logging.Logger;
 
+/**
+ * Modrinth v2 update checker targeting {@code https://modrinth.com/project/gQUW81Bf}.
+ * Uses {@code ?include_changelog=false} to reduce payload size, filters client-side for
+ * {@code status == "listed"} and {@code version_type == "release"}, and auto-closes the
+ * Java 25 {@link HttpClient} after the one-shot request.
+ */
 public final class UpdateChecker {
 
-    private static final String API_URL           = "https://api.modrinth.com/v2/project/%s/version";
-    private static final String USER_AGENT        = "AntiSeedCracker/%s (Modrinth; contact SunsetRQ7_)";
+    private static final String API_URL           = "https://api.modrinth.com/v2/project/%s/version?include_changelog=false";
+    private static final String PROJECT_URL       = "https://modrinth.com/project/%s";
+    private static final String USER_AGENT        = "SunsetRQ7/AntiSeedCracker/%s (https://github.com/SunsetRQ7/AntiSeedCracker/issues)";
     private static final String UNSET_PLACEHOLDER = "YOUR_MODRINTH_PROJECT_ID";
 
     private final AntiSeedCrackerPlugin plugin;
@@ -46,11 +55,13 @@ public final class UpdateChecker {
     public String  getLatestVersion()  { return latestVersion; }
     public boolean isUpToDate()        { return upToDate; }
     public String  getCurrentVersion() { return currentVersion; }
+    public String  getProjectUrl()     { return String.format(PROJECT_URL, projectId); }
 
     /**
-     * Numeric multi-segment SemVer comparison (handles 3- or 4-part versions like 3.5.0.3 vs 4.0.0
-     * and strips leading 'v' or pre-release suffixes) so newer dev/release builds never trigger
-     * false update alerts against an older published version.
+     * Numeric multi-segment SemVer comparison (handles 3- or 4-part versions like 3.5.0.3 vs 5.3.0,
+     * strips leading 'v' and build metadata, and honors SemVer pre-release precedence so
+     * {@code 5.3.0} is newer than {@code 5.3.0-beta.1} while {@code 5.3.0-beta.1} is not newer
+     * than {@code 5.3.0}).
      */
     public static boolean isNewerVersion(String candidate, String current) {
         if (candidate == null || current == null) return false;
@@ -62,7 +73,50 @@ public final class UpdateChecker {
             int vb = i < b.length ? b[i] : 0;
             if (va != vb) return va > vb;
         }
-        return false;
+        boolean candPre = hasPreRelease(candidate);
+        boolean currPre = hasPreRelease(current);
+        return !candPre && currPre;
+    }
+
+    /**
+     * Selects the newest {@code status == "listed"} and {@code version_type == "release"} entry
+     * from a Modrinth {@code /v2/project/{id}/version} JSON array (falling back to the first
+     * listed entry if no release exists).
+     */
+    static String selectLatestReleaseVersion(JsonArray versions) {
+        if (versions == null || versions.isEmpty()) return null;
+        String fallbackListed = null;
+        for (JsonElement el : versions) {
+            if (!el.isJsonObject()) continue;
+            JsonObject obj = el.getAsJsonObject();
+            String status = readString(obj, "status");
+            if (status != null && !status.equalsIgnoreCase("listed")) {
+                continue;
+            }
+            String number = readString(obj, "version_number");
+            if (number == null || number.isBlank()) continue;
+            if (fallbackListed == null) {
+                fallbackListed = number;
+            }
+            String versionType = readString(obj, "version_type");
+            if (versionType == null || versionType.equalsIgnoreCase("release")) {
+                return number;
+            }
+        }
+        return fallbackListed;
+    }
+
+    private static String readString(JsonObject obj, String key) {
+        JsonElement el = obj.get(key);
+        if (el == null || el.isJsonNull() || !el.isJsonPrimitive()) return null;
+        return el.getAsString();
+    }
+
+    private static boolean hasPreRelease(String version) {
+        String clean = version.trim();
+        int plus = clean.indexOf('+');
+        if (plus >= 0) clean = clean.substring(0, plus);
+        return clean.indexOf('-') >= 0;
     }
 
     private static int[] parseVersionParts(String version) {
@@ -88,14 +142,14 @@ public final class UpdateChecker {
     }
 
     private void perform() {
-        try {
-            HttpClient client = HttpClient.newBuilder()
-                    .connectTimeout(Duration.ofSeconds(5))
-                    .build();
+        try (HttpClient client = HttpClient.newBuilder()
+                .connectTimeout(Duration.ofSeconds(5))
+                .build()) {
 
             HttpRequest request = HttpRequest.newBuilder()
                     .uri(URI.create(String.format(API_URL, projectId)))
                     .header("User-Agent", String.format(USER_AGENT, currentVersion))
+                    .header("Accept", "application/json")
                     .timeout(Duration.ofSeconds(10))
                     .GET()
                     .build();
@@ -103,21 +157,27 @@ public final class UpdateChecker {
             HttpResponse<String> response =
                     client.send(request, HttpResponse.BodyHandlers.ofString());
 
-            if (response.statusCode() == 404) {
+            int status = response.statusCode();
+            if (status == 404) {
                 log.warning("[AntiSeedCracker] Update checker: project '"
                         + projectId + "' not found on Modrinth.");
                 return;
             }
-            if (response.statusCode() != 200) {
-                log.fine("[AntiSeedCracker] Update checker: HTTP " + response.statusCode());
+            if (status == 429) {
+                String reset = response.headers().firstValue("X-Ratelimit-Reset").orElse("?");
+                log.fine("[AntiSeedCracker] Update checker rate-limited by Modrinth (reset in " + reset + "s).");
+                return;
+            }
+            if (status != 200) {
+                log.fine("[AntiSeedCracker] Update checker: HTTP " + status);
                 return;
             }
 
             JsonArray versions = JsonParser.parseString(response.body()).getAsJsonArray();
-            if (versions.isEmpty()) return;
+            String selected = selectLatestReleaseVersion(versions);
+            if (selected == null) return;
 
-            latestVersion = versions.get(0).getAsJsonObject()
-                    .get("version_number").getAsString();
+            latestVersion = selected;
 
             if (!isNewerVersion(latestVersion, currentVersion)) {
                 upToDate = true;
@@ -128,7 +188,7 @@ public final class UpdateChecker {
                 log.warning("   AntiSeedCracker - Update Available!");
                 log.warning("   Current : v" + currentVersion);
                 log.warning("   Latest  : v" + latestVersion);
-                log.warning("   https://modrinth.com/plugin/" + projectId);
+                log.warning("   " + getProjectUrl());
                 log.warning("================================================");
             }
         } catch (InterruptedException e) {

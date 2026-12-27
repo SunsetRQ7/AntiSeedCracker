@@ -1,6 +1,7 @@
 package me.sunsetrqsv.antiseedcracker;
 
 import com.github.retrooper.packetevents.PacketEvents;
+import com.github.retrooper.packetevents.event.PacketListenerCommon;
 import io.github.retrooper.packetevents.factory.spigot.SpigotPacketEventsBuilder;
 import me.sunsetrqsv.antiseedcracker.audit.WorldConfigAuditor;
 import me.sunsetrqsv.antiseedcracker.commands.AdminCommand;
@@ -17,6 +18,7 @@ import me.sunsetrqsv.antiseedcracker.listeners.PlayerSessionListener;
 import me.sunsetrqsv.antiseedcracker.listeners.SlimeChunkObfuscator;
 import me.sunsetrqsv.antiseedcracker.listeners.StructureReconMonitor;
 import me.sunsetrqsv.antiseedcracker.packets.EnchantmentPacketInterceptor;
+import me.sunsetrqsv.antiseedcracker.packets.GlobalSoundCoordInterceptor;
 import me.sunsetrqsv.antiseedcracker.packets.LoginPacketInterceptor;
 import me.sunsetrqsv.antiseedcracker.packets.MapSeedInterceptor;
 import me.sunsetrqsv.antiseedcracker.packets.RespawnPacketInterceptor;
@@ -36,6 +38,8 @@ import org.bukkit.plugin.java.JavaPlugin;
 
 import java.io.File;
 import java.io.InputStream;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Objects;
 
 public final class AntiSeedCrackerPlugin extends JavaPlugin {
@@ -43,15 +47,22 @@ public final class AntiSeedCrackerPlugin extends JavaPlugin {
     private static final int    BSTATS_PLUGIN_ID = 32378;
     private static final String PERM_ALERTS      = "antiseedcracker.alerts";
 
+    private final Object reloadLock = new Object();
+
     private volatile PluginConfig    pluginConfig;
     private volatile DatabaseManager databaseManager;
     private volatile UpdateChecker   updateChecker;
     private volatile String          lastAuditGrade = "UNAUDITED";
+    private volatile boolean         packetEventsInitialized = false;
 
-    private Metrics              metrics;
-    private SeedManager          seedManager;
-    private SeedIntegrityMonitor seedIntegrityMonitor;
-    private SeedIntegrityTask    seedIntegrityTask;
+    private final List<PacketListenerCommon> packetListeners = new ArrayList<>();
+
+    private Metrics                      metrics;
+    private SeedManager                  seedManager;
+    private SeedIntegrityMonitor         seedIntegrityMonitor;
+    private SeedIntegrityTask            seedIntegrityTask;
+    private EnchantmentPacketInterceptor enchantmentPacketInterceptor;
+    private GlobalSoundCoordInterceptor  globalSoundCoordInterceptor;
 
     private PlayerSessionListener     playerSessionListener;
     private CommandProtectionListener commandProtectionListener;
@@ -84,7 +95,7 @@ public final class AntiSeedCrackerPlugin extends JavaPlugin {
         } catch (Exception ignored) { }
         pluginConfig = new PluginConfig(getConfig());
 
-        seedManager = new SeedManager();
+        seedManager = new SeedManager(getDataFolder(), getLogger());
         seedIntegrityMonitor = new SeedIntegrityMonitor(getLogger());
 
         initDatabaseIfEnabled();
@@ -93,13 +104,16 @@ public final class AntiSeedCrackerPlugin extends JavaPlugin {
         seedIntegrityTask = new SeedIntegrityTask(this);
         seedIntegrityTask.start();
 
-        PacketEvents.getAPI().getEventManager().registerListeners(
-                new LoginPacketInterceptor(this),
-                new RespawnPacketInterceptor(this),
-                new MapSeedInterceptor(this),
-                new EnchantmentPacketInterceptor(this)
-        );
+        enchantmentPacketInterceptor = new EnchantmentPacketInterceptor(this);
+        globalSoundCoordInterceptor  = new GlobalSoundCoordInterceptor(this);
+        var eventManager = PacketEvents.getAPI().getEventManager();
+        packetListeners.add(eventManager.registerListener(new LoginPacketInterceptor(this)));
+        packetListeners.add(eventManager.registerListener(new RespawnPacketInterceptor(this)));
+        packetListeners.add(eventManager.registerListener(new MapSeedInterceptor(this)));
+        packetListeners.add(eventManager.registerListener(enchantmentPacketInterceptor));
+        packetListeners.add(eventManager.registerListener(globalSoundCoordInterceptor));
         PacketEvents.getAPI().init();
+        packetEventsInitialized = true;
 
         registerListeners();
 
@@ -107,9 +121,7 @@ public final class AntiSeedCrackerPlugin extends JavaPlugin {
         Objects.requireNonNull(getCommand("asc")).setExecutor(adminCmd);
         Objects.requireNonNull(getCommand("asc")).setTabCompleter(adminCmd);
 
-        for (Player player : getServer().getOnlinePlayers()) {
-            playerSessionListener.initPlayer(player);
-        }
+        initOnlinePlayersRegionSafe();
 
         if (pluginConfig.isConfigAuditorEnabled() && pluginConfig.isConfigAuditorOnStartup()) {
             runStartupAuditAsync();
@@ -118,6 +130,18 @@ public final class AntiSeedCrackerPlugin extends JavaPlugin {
         setupMetrics();
 
         getLogger().info("[AntiSeedCracker] Enabled v" + getPluginMeta().getVersion() + ".");
+    }
+
+    private void initOnlinePlayersRegionSafe() {
+        PlayerSessionListener sessionListener = this.playerSessionListener;
+        if (sessionListener == null) return;
+        for (Player player : getServer().getOnlinePlayers()) {
+            FoliaSchedulerUtil.runForEntity(this, player, () -> {
+                if (player.isOnline() && sessionListener == this.playerSessionListener) {
+                    sessionListener.initPlayer(player);
+                }
+            });
+        }
     }
 
     public File resolveServerRoot() {
@@ -150,12 +174,20 @@ public final class AntiSeedCrackerPlugin extends JavaPlugin {
             lastAuditGrade = report.grade();
             if (report.paperDualRandomBugRisk()) {
                 getLogger().warning("[AntiSeedCracker] WARNING (Paper 26.4 bug #14587): Both "
-                        + "structure-seeds and feature-seeds auto-randomizers are enabled simultaneously. "
-                        + "Run '/asc audit' for the two-restart workaround.");
+                        + "structure-seeds and feature-seeds auto-randomizers are enabled and "
+                        + "per-dimension feature-seeds.features has 0 entries. Run '/asc audit'.");
             }
             if (report.weakStringLevelSeed()) {
                 getLogger().warning("[AntiSeedCracker] WARNING: server.properties 'level-seed' is a "
-                        + "non-numeric string (collapses entropy from 64-bit to 32-bit String.hashCode).");
+                        + "low-entropy value (string hashCode or short numeric seed).");
+            }
+            if (report.exposedPaperSlimeSeed()) {
+                getLogger().warning("[AntiSeedCracker] WARNING: config/paper-world-defaults.yml "
+                        + "entities.spawning.slime-chunk-seed is still set to vanilla default 987234911.");
+            }
+            if (report.paperSanitizerBypassRisk()) {
+                getLogger().warning("[AntiSeedCracker] WARNING: config/paper-global.yml "
+                        + "oversized-item-component-sanitizer.dont-sanitize is non-empty (Shulker/Bundle risk).");
             }
             if (!report.structuresHardened() || !report.paperFeatureSeedsRandom()) {
                 getLogger().warning("[AntiSeedCracker] Config audit grade: " + report.grade()
@@ -211,6 +243,12 @@ public final class AntiSeedCrackerPlugin extends JavaPlugin {
     public void onDisable() {
         if (seedIntegrityTask != null) seedIntegrityTask.stop();
         unregisterListeners();
+        if (enchantmentPacketInterceptor != null) {
+            enchantmentPacketInterceptor.clearAll();
+        }
+        if (globalSoundCoordInterceptor != null) {
+            globalSoundCoordInterceptor.clearAll();
+        }
         if (PlatformUtil.IS_PAPER) {
             try {
                 getServer().getGlobalRegionScheduler().cancelTasks(this);
@@ -223,42 +261,57 @@ public final class AntiSeedCrackerPlugin extends JavaPlugin {
                 metrics.shutdown();
             } catch (Exception ignored) { }
         }
-        try {
-            PacketEvents.getAPI().terminate();
-        } catch (Exception ignored) { }
+        if (packetEventsInitialized) {
+            packetEventsInitialized = false;
+            try {
+                var eventManager = PacketEvents.getAPI().getEventManager();
+                for (PacketListenerCommon listener : packetListeners) {
+                    if (listener != null) eventManager.unregisterListener(listener);
+                }
+                packetListeners.clear();
+            } catch (Exception ignored) { }
+            try {
+                PacketEvents.getAPI().terminate();
+            } catch (Exception ignored) { }
+        }
         getLogger().info("[AntiSeedCracker] Disabled.");
     }
 
     public void reload() {
-        if (seedIntegrityTask != null) seedIntegrityTask.stop();
-        unregisterListeners();
+        synchronized (reloadLock) {
+            if (seedIntegrityTask != null) seedIntegrityTask.stop();
+            unregisterListeners();
 
-        reloadConfig();
-        pluginConfig = new PluginConfig(getConfig());
+            reloadConfig();
+            pluginConfig = new PluginConfig(getConfig());
 
-        if (pluginConfig.isDatabaseEnabled()) {
-            if (databaseManager == null) {
-                initDatabaseIfEnabled();
-            } else {
-                DatabaseManager currentDb = databaseManager;
-                int maxDays = pluginConfig.getDatabaseMaxEventAgeDays();
-                FoliaSchedulerUtil.runAsync(this, () -> currentDb.pruneOldEvents(maxDays));
+            DatabaseManager oldDb = null;
+            if (pluginConfig.isDatabaseEnabled()) {
+                if (databaseManager == null) {
+                    initDatabaseIfEnabled();
+                } else {
+                    DatabaseManager currentDb = databaseManager;
+                    int maxDays = pluginConfig.getDatabaseMaxEventAgeDays();
+                    FoliaSchedulerUtil.runAsync(this, () -> currentDb.pruneOldEvents(maxDays));
+                }
+            } else if (databaseManager != null) {
+                oldDb = databaseManager;
+                databaseManager = null;
             }
-        } else if (databaseManager != null) {
-            databaseManager.close();
-            databaseManager = null;
+            if (oldDb != null) {
+                final DatabaseManager toClose = oldDb;
+                FoliaSchedulerUtil.runAsync(this, toClose::close);
+            }
+
+            initUpdateCheckerIfEnabled();
+            registerListeners();
+
+            if (seedIntegrityTask != null) seedIntegrityTask.start();
+
+            initOnlinePlayersRegionSafe();
+
+            getLogger().info("[AntiSeedCracker] Reloaded.");
         }
-
-        initUpdateCheckerIfEnabled();
-        registerListeners();
-
-        if (seedIntegrityTask != null) seedIntegrityTask.start();
-
-        for (Player player : getServer().getOnlinePlayers()) {
-            playerSessionListener.initPlayer(player);
-        }
-
-        getLogger().info("[AntiSeedCracker] Reloaded.");
     }
 
     private void registerListeners() {
@@ -312,12 +365,15 @@ public final class AntiSeedCrackerPlugin extends JavaPlugin {
         if (structureReconMonitor     != null) { structureReconMonitor.unregister();     structureReconMonitor     = null; }
     }
 
-    public PluginConfig              getPluginConfig()              { return pluginConfig; }
-    public SeedManager               getSeedManager()               { return seedManager; }
-    public SeedIntegrityMonitor      getSeedIntegrityMonitor()      { return seedIntegrityMonitor; }
-    public StructureReconMonitor     getStructureReconMonitor()     { return structureReconMonitor; }
-    public CommandProtectionListener getCommandProtectionListener() { return commandProtectionListener; }
-    public EndSpikeProtector         getEndSpikeProtector()         { return endSpikeProtector; }
-    public DatabaseManager           getDatabaseManager()           { return databaseManager; }
-    public UpdateChecker             getUpdateChecker()             { return updateChecker; }
+    public PluginConfig                 getPluginConfig()                 { return pluginConfig; }
+    public SeedManager                  getSeedManager()                  { return seedManager; }
+    public SeedIntegrityMonitor         getSeedIntegrityMonitor()         { return seedIntegrityMonitor; }
+    public StructureReconMonitor        getStructureReconMonitor()        { return structureReconMonitor; }
+    public CommandProtectionListener    getCommandProtectionListener()    { return commandProtectionListener; }
+    public EnchantmentRngProtector      getEnchantmentRngProtector()      { return enchantmentRngProtector; }
+    public EnchantmentPacketInterceptor getEnchantmentPacketInterceptor() { return enchantmentPacketInterceptor; }
+    public GlobalSoundCoordInterceptor  getGlobalSoundCoordInterceptor()  { return globalSoundCoordInterceptor; }
+    public EndSpikeProtector            getEndSpikeProtector()            { return endSpikeProtector; }
+    public DatabaseManager              getDatabaseManager()              { return databaseManager; }
+    public UpdateChecker                getUpdateChecker()                { return updateChecker; }
 }

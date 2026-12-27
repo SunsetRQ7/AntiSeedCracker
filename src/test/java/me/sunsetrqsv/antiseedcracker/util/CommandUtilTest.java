@@ -34,17 +34,56 @@ final class CommandUtilTest {
     }
 
     @Test
+    void resolveExecuteTargetUnwrapsReturnRunChains() {
+        assertEquals("seed", CommandUtil.resolveExecuteTarget("return run seed"));
+        assertEquals("seed", CommandUtil.resolveExecuteTarget("return run /minecraft:seed"));
+        assertEquals("seed", CommandUtil.resolveExecuteTarget(
+                "execute as @s run minecraft:return run seed"));
+        assertEquals("locate structure stronghold", CommandUtil.resolveExecuteTarget(
+                "return run execute as @s run locate structure stronghold"));
+        assertNull(CommandUtil.resolveExecuteTarget("return 1"));
+        assertNull(CommandUtil.resolveExecuteTarget("return fail"));
+    }
+
+    @Test
+    void brigadierGrammarSkipsRunUsedAsArgumentWithoutFalsePositives() {
+        assertEquals("seed", CommandUtil.resolveExecuteTarget(
+                "execute if score @s run matches 0 run seed"));
+        assertEquals("seed", CommandUtil.resolveExecuteTarget(
+                "execute as run run seed"));
+        assertEquals("seed", CommandUtil.resolveExecuteTarget(
+                "execute store result score @s run run seed"));
+        assertEquals("seed", CommandUtil.resolveExecuteTarget(
+                "execute store result score run run run seed"));
+        assertEquals("seed", CommandUtil.resolveExecuteTarget(
+                "execute store result storage minecraft:run run int 1 run seed"));
+        assertEquals("say run seed", CommandUtil.resolveExecuteTarget(
+                "execute as @s run say run seed"));
+    }
+
+    @Test
+    void brigadierGrammarHandlesSpacelessRelativeAndLocalCoordinates() {
+        assertEquals("seed", CommandUtil.resolveExecuteTarget("execute positioned ~~~ run seed"));
+        assertEquals("seed", CommandUtil.resolveExecuteTarget("execute positioned ~1~2~3 run seed"));
+        assertEquals("seed", CommandUtil.resolveExecuteTarget("execute positioned 10 ~20~30 run seed"));
+        assertEquals("seed", CommandUtil.resolveExecuteTarget("execute positioned 10~20~30 run seed"));
+        assertEquals("seed", CommandUtil.resolveExecuteTarget("execute rotated ~~ run seed"));
+        assertEquals("seed", CommandUtil.resolveExecuteTarget("execute facing ^^^ run seed"));
+        assertEquals("seed", CommandUtil.resolveExecuteTarget("execute if block ~~~ minecraft:air run seed"));
+        assertEquals("seed", CommandUtil.resolveExecuteTarget("execute if loaded ~~~ run seed"));
+        assertEquals("seed", CommandUtil.resolveExecuteTarget("execute if blocks ~~~ ~~~ ~~~ all run seed"));
+        assertEquals("seed", CommandUtil.resolveExecuteTarget("execute store result block ~~~ run int 1 run seed"));
+        assertEquals("say ~~~ run seed", CommandUtil.resolveExecuteTarget("execute as @s run say ~~~ run seed"));
+    }
+
+    @Test
     void findTopLevelRunRespectsBracketsAndQuotedStrings() {
-        // Bracket inside quotes must not desync bracket depth.
         assertEquals("seed", CommandUtil.resolveExecuteTarget(
                 "execute as @s[name=\"[\"] run seed"));
-        // Escaped quote followed by unbalanced bracket inside quotes.
         assertEquals("seed", CommandUtil.resolveExecuteTarget(
                 "execute as @s[name=\"\\\"[\"] run seed"));
-        // 'run' inside selector brackets must be ignored; outer 'run' must match.
         assertEquals("seed", CommandUtil.resolveExecuteTarget(
                 "execute as @s[tag=run] run seed"));
-        // 'run' inside NBT braces must be ignored.
         assertEquals("locate structure mansion", CommandUtil.resolveExecuteTarget(
                 "execute if entity @s[nbt={CustomName:'{\"text\":\"run\"}'}] run locate structure mansion"));
     }

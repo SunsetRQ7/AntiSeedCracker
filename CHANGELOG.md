@@ -1,33 +1,72 @@
-# Changelog
-
-## 5.0.0 - 2026-12-26
+## [5.4.0] - 2026-12-27
 
 ### Added
-- Support for Minecraft 26.2, 26.3, 26.4, and 26.4.1 by updating shaded PacketEvents to 2.15.1.
-- Automatic `config.yml` migrator (`config_version: 5`) with timestamped backups and atomic writes; also fixes the old `YOUR_MODRINTH_PROJECT_ID` placeholder to `gQUW81Bf`.
-- `/asc audit` command and startup check for `paper-world-defaults.yml`, `spigot.yml`, `server.properties` (`level-seed` entropy), and loaded datapacks.
-- `/asc generate-salts` command to generate random 64-bit structure salts for fresh worlds.
-- `stealth_mode` (default `true`): hides `/asc` and `/antiseedcracker` from non-admin Brigadier command trees and returns vanilla's unknown-command message on blocked commands.
-- Separate `command_protection.block_console_seed` (default `false`) and `command_protection.block_rcon_seed` (default `true`) options.
-- `enchantment_rng.mask_window_property` to mask enchantment table glyph hints (`WINDOW_PROPERTY` IDs 4-6) and 1-tick delayed post-enchant XP seed re-randomization.
-- Optional `treasure_map_protection` scrubbing across item components (`MAP_DECORATIONS`), merchant offers, entity metadata, and `MAP_DATA`.
-- Teleport grace window and Creative/Spectator exclusion on `structure_recon_monitor`.
-- Bypass permissions: `antiseedcracker.bypass.seed`, `antiseedcracker.bypass.locate`, `antiseedcracker.bypass.eye`, `antiseedcracker.bypass.recon`.
+- **Zero-Friction Global Sound & Thunder Coordinate Shield (`GlobalSoundCoordInterceptor`)**:
+  - Masks exact world coordinates on global `ClientboundLevelEventPacket` (`EFFECT`) events — Wither spawn (`1023`), Ender Dragon death (`1028`), and End Portal activation (`1038`) — to the receiving player's cached position. Sounds play identically with zero gameplay impact while defeating Meteor `SoundLocator`, RusherHack, and Wurst `Coord Logger`.
+  - Masks distant lightning thunder (`entity.lightning_bolt.thunder` / `item.trident.thunder`) origins beyond `128` blocks horizontally (`coordinate_protection.thunder_max_unspoofed_distance`) to stop 160,000-block base triangulation while preserving natural local thunder.
+  - Added `/asc toggle globalsounds` and `/asc toggle thunder` live controls.
+- **`paper-global.yml` ESP & Sanitizer Audit**: `WorldConfigAuditor` now flags non-empty `unsupported-settings.oversized-item-component-sanitizer.dont-sanitize` lists and notes `minecraft:lodestone_tracker` exclusions from item obfuscation.
+- **Unit Tests**: Added `GlobalSoundCoordInterceptorTest` and expanded `CommandUtilTest`, `ConfigMigratorTest`, `WorldConfigAuditorTest`, and `StructureReconMonitorTest`.
 
-### Changed
-- `treasure_map_protection.enabled` now defaults to `false` (opt-in) so normal Survival treasure/cartographer maps and custom image-map plugins (such as ImageFrame) are not broken out of the box.
-- `seed_obfuscation.rotate_on_respawn` now defaults to `false` so the spoofed `hashedSeed` stays consistent per session.
-- `LootTableRngProtector` skips plugin-generated fills (`event.isPlugin()`), checks for null loot tables, and falls back cleanly on unmodifiable loot lists.
-- Added `softdepend` entries in `plugin.yml` for ProtocolLib, ProtocolSupport, ViaVersion, ViaBackwards, ViaRewind, Geyser-Spigot, and floodgate.
-- Clean plugin shutdown: cancels Folia/Paper scheduled tasks and calls `metrics.shutdown()`.
+### Security & Red-Team Fixes
+- **Brigadier-Grammar `/execute` Unwrapper (`CommandUtil`)**: Replaced first-`run` scanning with a Brigadier subcommand consumer, closing `/execute if score @s run matches 0 run seed`, `/execute as run run seed`, `/execute store result score @s run run seed`, and `/execute store result storage minecraft:run run int 1 run seed` bypasses without false-flagging `/execute as @s run say run seed`.
+- **Same-Tick `AutoEnchant` Macro Closure (`EnchantmentRngProtector`)**: Added `pendingSeedRefresh` synchronous re-randomization on `PrepareItemEnchantEvent` alongside the 1-tick delayed fallback and `PlayerPostRespawnEvent` randomization.
+- **Netty-Safe Destination World Resolution (`LoginPacketInterceptor`, `RespawnPacketInterceptor`)**: Read world names directly from `WrapperPlayServerJoinGame#getWorldName()` and `WrapperPlayServerRespawn#getWorldName()` instead of calling `player.getWorld()` on the Netty thread — fixing both the Multiverse old-world seed leak on respawn and Folia cross-region safety.
+- **Offhand Navigation-Item Bypass Fix (`StructureReconMonitor`)**: Replaced the blanket `isHoldingNavigationItem` skip with targeted per-structure discounting (`ENDER_EYE` discounts only `stronghold`; maps halve bit weights instead of blinding the monitor), merged `shipwreck` + `shipwreck_beached` into one category to reduce ocean-boating false positives, and added `CHORUS_FRUIT` / `ENDER_PEARL` teleport grace.
 
-### Fixed
-- Fixed `NoClassDefFoundError: net/kyori/examination/Examinable` on Leaf and Paper 26.2-26.4 by relocating Kyori `examination`, `option`, and text serializers in `pom.xml` (#2).
-- Fixed Paper 26.3+ `NMS_ITEM_STACK_CLASS` NPE by bumping PacketEvents to 2.15.1 (#5, #6).
-- Fixed `RemoteServerCommandEvent` firing both the console and RCON handlers.
-- Fixed chunk loading on `StructureReconMonitor` by checking `isChunkLoaded` before reading chunk structures.
-- Fixed `/locate` permission check and added `antiseedcracker.bypass.locate` (#3).
+### Concurrency & Engineering Improvements
+- **Folia-Safe `reload()`**: Synchronized `reload()` with `reloadLock`, moved `DatabaseManager.close()` off the region thread onto async execution, and preserved active `EnchantmentPacketInterceptor` container state across reloads.
+- **Memory & Lifecycle Hardening**: Added `PlayerKickEvent` cleanup, purged unloaded worlds from `StructureReconMonitor.visitedStructures`, replaced wholesale `.clear()` cliffs with bounded 25% partial eviction, and scoped fake `/locate` caches by world UUID.
+- **Config & Debuggability**: Bumped `config_version` to `6`, preserved YAML comments on migrated keys, switched `ConfigMigrator` to `Files.createTempFile`, and enabled `lines,source` debug symbols in `pom.xml`.
 
-## 3.5.0.2 - 2026-07-24
+# Changelog
 
-- Previous Modrinth release targeting Paper/Purpur/Folia 26.1.
+## 5.3.0 - 2026-12-27
+
+### Protocol & Netty Security Fixes
+- **Netty-native Enchantment Window State Machine (`EnchantmentPacketInterceptor`)**: Replaced cross-thread Bukkit `InventoryOpenEvent`/`InventoryCloseEvent` tracking with a pure outbound Netty state machine (`OPEN_WINDOW`, `WINDOW_PROPERTY`, `CLOSE_WINDOW`, plus `UserDisconnectEvent` cleanup) keyed by exact `containerId`. Eliminates TOCTOU enchantment-seed leaks between the main thread and Netty event loop and self-heals immediately when a plugin opens a Furnace/Beacon/custom GUI without firing `InventoryCloseEvent`. Correctly handles the MC `26.4` (`Protocol 778`) `minecraft:jukebox` menu ID insertion at index `8`, which shifted `minecraft:enchantment` from ID `13` (`26.1`-`26.3`) to ID `14` (`26.4+`).
+- **8-Channel Explorer Map Scrubber (`MapSeedInterceptor`)**: Expanded from 5 to 8 packet channels by adding `SET_CURSOR_ITEM` (`WrapperPlayServerSetCursorItem`), `SET_PLAYER_INVENTORY` (`WrapperPlayServerSetPlayerInventory`), and `ENTITY_EQUIPMENT` (`WrapperPlayServerEntityEquipment`), closing cursor-drag, hotbar-sync, and held-item spying bypasses while remaining opt-in (`enabled: false`) by default.
+- **Paper `AsyncTabCompleteEvent` Stealth Hardening (`CommandProtectionListener`)**: Added an `AsyncTabCompleteEvent` listener (and updated `TabCompleteEvent`) to strip blocked seed commands and `/asc`/`/antiseedcracker` completions from Paper's async Brigadier pipeline without touching `/help` or normal Survival commands.
+
+### Auditor, Modrinth v2 & Lifecycle Hardening
+- **Deterministic Per-Dimension Paper `#14587` Audit & ESP Tip (`WorldConfigAuditor`, `AdminCommand`)**: Inspects `world/dimensions/minecraft/{overworld,the_nether,the_end}/paper-world.yml` (and legacy `world/paper-world.yml`) to verify whether `feature-seeds.features` actually populated (`> 0` entries), eliminating false `#14587` warnings after admins complete the two-restart workaround. Also checks `config/paper-global.yml` `anticheat.obfuscation.items.enable-item-obfuscation` and surfaces a zero-friction ESP hardening tip in `/asc audit`.
+- **Modrinth v2 Update Checker Hardening (`UpdateChecker`)**: Queries `https://api.modrinth.com/v2/project/gQUW81Bf/version?include_changelog=false`, filters client-side for `status == "listed"` and `version_type == "release"`, links to canonical `https://modrinth.com/project/gQUW81Bf`, auto-closes the Java 25 `HttpClient` via try-with-resources, handles HTTP `429` rate limits cleanly, and enforces SemVer pre-release precedence (`5.3.0 > 5.3.0-beta.1`).
+- **Lifecycle Safety (`AntiSeedCrackerPlugin`, `DatabaseManager`)**: Guarded `PacketEvents.getAPI().terminate()` with a `packetEventsInitialized` flag to prevent double-termination on aborted startup and made `DatabaseManager.close()` idempotent.
+
+## 5.2.0 - 2026-12-27
+
+### Security & Bypass Fixes
+- **Critical Loot-RNG bypass fix (`LootTableRngProtector`)**: Removed the `event.getInventoryHolder() == null` guard on `LootGenerateEvent` that allowed attackers to bypass loot-order shuffling by breaking unopened dungeon/shipwreck/temple chests with an axe. Also added a `BlockDispenseLootEvent` handler to shuffle Trial Chambers Vault, Ominous Vault, and Trial Spawner drops without altering any items.
+- **Recursive Bundle & Shulker map scrubbing (`MapSeedInterceptor`)**: Added bounded recursive scrubbing (max depth 4) into `ComponentTypes.BUNDLE_CONTENTS` (`BundleContents`) and `ComponentTypes.CONTAINER` (`ItemContainerContents`) while preserving `ItemStack.EMPTY` slots for MC `26.1+` serialization safety, closing container-nesting bypasses across all 5 packet channels and MC `26.3+` distinct explorer map items.
+- **Multi-world stealth fingerprinting fix (`SeedManager`, `LoginPacketInterceptor`, `RespawnPacketInterceptor`)**: Upgraded `HMAC-SHA256` stealth `hashedSeed` derivation to dimension-group scoping (`dimensionGroupKey`), keeping vanilla Overworld/Nether/End triplets identical while assigning distinct restart-stable seeds to independent Multiverse worlds.
+
+### Concurrency & Folia Hardening
+- **Folia region-thread safety (`AntiSeedCrackerPlugin`)**: Dispatched online player session re-initialization in `onEnable()` and `reload()` per entity via `FoliaSchedulerUtil.runForEntity(...)` instead of calling `initPlayer()` directly on the caller's thread.
+- **Lock-free RNG (`EnchantmentRngProtector`, `EndSpikeProtector`)**: Replaced shared `static final SecureRandom` instances with `ThreadLocal.withInitial(SecureRandom::new)` and `ThreadLocalRandom.current()` to eliminate `NativePRNG` lock contention under multi-region tick load.
+- **Chunk-local block access (`EndCityProtector`)**: Replaced `world.getBlockAt(x, y, z)` with `chunk.getBlock(x & 15, y, z & 15)` inside `replaceGlassInBounds`.
+
+### Zero-Friction Detection & Paper 26.4+ Tooling
+- **Information-gain & path-geometry recon monitor (`StructureReconMonitor`)**: Added SeedCrackerX per-structure bit weights (`bits~N`), path straightness (`S`) with cardinal/diagonal highway discounting (`+-5 deg` of `45 deg` multiples), and held Explorer Map / Eye of Ender discounting so normal Survival explorers are never false-flagged. Remains strictly alert-only.
+- **Dual-format `/asc generate-salts [paper|spigot]` (`WorldConfigAuditor`, `AdminCommand`)**: Auto-detects Paper `26.4+` vs legacy `spigot.yml` and outputs ready-to-paste `structure-seeds.structure-sets.*` (including `minecraft:abandoned_camp`, 32-bit random-spread salts, 64-bit `minecraft:strongholds`, and 64-bit `entities.spawning.slime-chunk-seed`). Also recognizes manually populated Paper `26.4` `structure-sets` (the `#14587` workaround) in `/asc audit`.
+
+## 5.1.0 - 2026-12-27
+
+### Bug Fixes
+- **Critical Survival fix (`EnchantmentPacketInterceptor`)**: Restricted `WINDOW_PROPERTY` ID `3` masking strictly to players with an active Enchanting Table window open (`InventoryType.ENCHANTING`), preventing corruption of Furnace/Blast Furnace/Smoker max cook time and Beacon secondary potion effect display (which also use property ID `3`).
+- **Command bypass fix (`CommandUtil`)**: Unwrap `/return run` and `/minecraft:return run` chains (including mixed `/execute ... run return run ...` chains) in both `/seed` blocking and `/locate` spoofing.
+- **Shutdown cleanup (`AntiSeedCrackerPlugin`)**: Saved PacketEvents listener handles and explicitly unregistered all 4 packet listeners before calling `PacketEvents.getAPI().terminate()`.
+- **Deprecated API fix (`StructureReconMonitor`)**: Migrated from deprecated `Registry.STRUCTURE` to `RegistryAccess.registryAccess().getRegistry(RegistryKey.STRUCTURE)` for zero `javac` warnings on Paper/Folia `26.3+`.
+- **False-positive & performance fixes (`StructureReconMonitor`)**: Added `event.hasChangedBlock()` fast-path, jump-distance discontinuity guard (`> 32` blocks for `/rtp`, `/warp`, Waystones), Nether roof guard (`Y >= 128`), and Minecraft `26.3`/`26.4` `abandoned_camp` tracking.
+- **Memory safety (`DatabaseManager`)**: Replaced `Files.readAllLines` in `getRecentEvents()` with a bounded streaming `ArrayDeque` tail reader so large daily TSV log files cannot spike heap usage.
+- **Admin toggle default (`AdminCommand`)**: Fixed `/asc toggle treasuremap` fallback default (`false`, matching `config.yml`).
+- **Build hygiene (`pom.xml`)**: Excluded `io.netty:*` from the shaded JAR so Paper's Netty runtime is never shadowed.
+
+### New & Improved
+- **Restart-stable stealth `hashedSeed` (`SeedManager`)**: Persists a 256-bit `plugins/AntiSeedCracker/secret.key` (POSIX `0600` when supported) and derives `stealthHashedSeed` and `sessionSalt` via `HMAC-SHA256`, preventing crackers from detecting spoofing across daily server restarts.
+- **Paper `26.4` auditor upgrades (`WorldConfigAuditor`)**: Flags exposed Paper `26.4` `entities.spawning.slime-chunk-seed: 987234911` and trivial short numeric `level-seed` values (`|n| < 1,000,000,000`).
+- **Expanded 26.3/26.4 map icons (`MapSeedInterceptor`)**: Added `ABANDONED_CAMP`, `ANCIENT_CITY`, `DESERT_PYRAMID`, `MINESHAFT`, `OCEAN_RUIN`, `FORTRESS`, `BASTION`, and `STRONGHOLD` decorations and guaranteed `event.markForReEncode(false)` on unknown `ENTITY_METADATA` types.
+- **Repository cleanup**: Removed internal store-copy markdown files from the Git repository (`docs/`) and corrected documentation to accurately describe flat-file TSV audit logging and `WINDOW_PROPERTY` ID `3`.
+
+## 5.0.0 - 2026-12-26
+- Full Paper, Purpur, Folia, Leaf, and Canvas `26.1`-`26.4.1` release on Java 25 with shaded PacketEvents `2.15.1` and bStats `3.2.1`.
+- Added 5-channel explorer map scrubber, `/asc audit` Paper `26.4` `#14587` detector, `/asc generate-salts`, `/asc logs`, and automatic `config.yml` migration.

@@ -10,7 +10,7 @@ public final class PluginConfig {
     private static final List<String> DEFAULT_TRACKED_STRUCTURES = List.of(
             "shipwreck", "shipwreck_beached", "desert_pyramid", "jungle_pyramid",
             "swamp_hut", "pillager_outpost", "monument", "igloo", "buried_treasure",
-            "end_city", "ancient_city", "trial_chambers"
+            "end_city", "ancient_city", "trial_chambers", "abandoned_camp"
     );
 
     private final boolean stealthMode;
@@ -20,6 +20,10 @@ public final class PluginConfig {
     private final boolean interceptLogin;
     private final boolean interceptRespawn;
     private final boolean rotateOnRespawn;
+
+    private final boolean spoofGlobalSounds;
+    private final boolean spoofDistantThunder;
+    private final int     thunderMaxUnspoofedDistance;
 
     private final boolean enchantmentRngEnabled;
     private final boolean maskEnchantWindowProperty;
@@ -87,6 +91,11 @@ public final class PluginConfig {
         this.interceptLogin   = cfg.getBoolean("seed_obfuscation.intercept_login", true);
         this.interceptRespawn = cfg.getBoolean("seed_obfuscation.intercept_respawn", true);
         this.rotateOnRespawn  = cfg.getBoolean("seed_obfuscation.rotate_on_respawn", false);
+
+        this.spoofGlobalSounds           = cfg.getBoolean("coordinate_protection.spoof_global_sounds", true);
+        this.spoofDistantThunder         = cfg.getBoolean("coordinate_protection.spoof_distant_thunder", true);
+        this.thunderMaxUnspoofedDistance = Math.max(16,
+                cfg.getInt("coordinate_protection.thunder_max_unspoofed_distance", 128));
 
         this.enchantmentRngEnabled     = cfg.getBoolean("enchantment_rng.enabled", true);
         this.maskEnchantWindowProperty = cfg.getBoolean("enchantment_rng.mask_window_property", true);
@@ -177,6 +186,10 @@ public final class PluginConfig {
     public boolean isInterceptLogin()                  { return interceptLogin; }
     public boolean isInterceptRespawn()                { return interceptRespawn; }
     public boolean isRotateOnRespawn()                 { return rotateOnRespawn; }
+
+    public boolean isSpoofGlobalSounds()               { return spoofGlobalSounds; }
+    public boolean isSpoofDistantThunder()             { return spoofDistantThunder; }
+    public int     getThunderMaxUnspoofedDistance()    { return thunderMaxUnspoofedDistance; }
 
     public boolean isEnchantmentRngEnabled()           { return enchantmentRngEnabled; }
     public boolean isMaskEnchantWindowProperty()       { return maskEnchantWindowProperty; }

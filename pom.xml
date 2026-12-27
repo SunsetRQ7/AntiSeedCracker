@@ -6,11 +6,11 @@
 
     <groupId>me.sunsetrqsv</groupId>
     <artifactId>AntiSeedCracker</artifactId>
-    <version>5.0.0</version>
+    <version>5.4.0</version>
     <packaging>jar</packaging>
 
     <name>AntiSeedCracker</name>
-    <description>Stealth, seed protection and worldgen auditor for Paper, Purpur, and Folia 26.1–26.4</description>
+    <description>Stealth seed protection and worldgen auditor for Paper, Purpur, and Folia 26.1-26.4.1</description>
 
     <properties>
         <maven.compiler.release>25</maven.compiler.release>
@@ -81,7 +81,8 @@
                 <version>3.16.0</version>
                 <configuration>
                     <release>25</release>
-                    <debug>false</debug>
+                    <debug>true</debug>
+                    <debuglevel>lines,source</debuglevel>
                 </configuration>
             </plugin>
 
@@ -97,7 +98,12 @@
                 <version>3.6.2</version>
                 <configuration>
                     <createDependencyReducedPom>false</createDependencyReducedPom>
-                    <minimizeJar>false</minimizeJar><artifactSet><excludes><exclude>io.netty:*</exclude></excludes></artifactSet>
+                    <minimizeJar>false</minimizeJar>
+                    <artifactSet>
+                        <excludes>
+                            <exclude>io.netty:*</exclude>
+                        </excludes>
+                    </artifactSet>
                     <relocations>
                         <relocation>
                             <pattern>com.github.retrooper.packetevents</pattern>

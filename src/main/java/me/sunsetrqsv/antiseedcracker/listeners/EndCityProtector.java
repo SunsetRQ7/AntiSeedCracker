@@ -91,9 +91,11 @@ public final class EndCityProtector implements Listener {
 
         int count = 0;
         for (int x = minX; x <= maxX; x++) {
+            int localX = x & 15;
             for (int z = minZ; z <= maxZ; z++) {
+                int localZ = z & 15;
                 for (int y = minY; y <= maxY; y++) {
-                    Block block = world.getBlockAt(x, y, z);
+                    Block block = chunk.getBlock(localX, y, localZ);
                     if (block.getType() == Material.MAGENTA_STAINED_GLASS) {
                         block.setType(Material.PURPUR_BLOCK, false);
                         count++;

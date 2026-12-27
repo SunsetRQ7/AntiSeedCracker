@@ -12,6 +12,12 @@ import me.sunsetrqsv.antiseedcracker.database.DatabaseManager;
 
 import java.util.UUID;
 
+/**
+ * Intercepts {@code JOIN_GAME} on MC 26.1-26.3 and replaces {@code hashedSeed} with a
+ * restart-stable dimension-group HMAC seed. Reads the destination world name directly from
+ * {@link WrapperPlayServerJoinGame#getWorldName()} so the Netty thread never touches Bukkit
+ * entity/world state (Folia-safe).
+ */
 public final class LoginPacketInterceptor extends PacketListenerAbstract {
 
     private final AntiSeedCrackerPlugin plugin;
@@ -33,18 +39,22 @@ public final class LoginPacketInterceptor extends PacketListenerAbstract {
         UUID uuid = user != null ? user.getUUID() : null;
         String name = user != null && user.getName() != null ? user.getName() : "unknown";
 
-        boolean stealthStable = cfg.isStealthMode() && !cfg.isRotateOnRespawn();
-        long fakeSeed = plugin.getSeedManager().getOrCreateFakeSeed(uuid, stealthStable);
-
         try {
             WrapperPlayServerJoinGame wrapper = new WrapperPlayServerJoinGame(event);
+            String worldName = wrapper.getWorldName();
+
+            boolean stealthStable = cfg.isStealthMode() && !cfg.isRotateOnRespawn();
+            long fakeSeed = plugin.getSeedManager().getOrCreateFakeSeed(uuid, stealthStable, worldName);
+
             wrapper.setHashedSeed(fakeSeed);
             event.markForReEncode(true);
 
             DatabaseManager db = plugin.getDatabaseManager();
             if (db != null && cfg.isDatabaseLogEvents()) {
                 db.logEvent(DatabaseManager.EventType.SEED_PACKET_SPOOFED,
-                        uuid != null ? uuid.toString() : "", name, "login", "JOIN_GAME hashedSeed spoofed");
+                        uuid != null ? uuid.toString() : "", name,
+                        worldName != null ? worldName : "login",
+                        "JOIN_GAME hashedSeed spoofed");
             }
         } catch (Exception e) {
             plugin.getLogger().warning("[AntiSeedCracker] Failed to spoof login seed for " + name + ": " + e.getMessage());

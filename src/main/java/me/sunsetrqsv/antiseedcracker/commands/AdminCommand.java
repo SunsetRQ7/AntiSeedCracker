@@ -14,6 +14,7 @@ import org.bukkit.command.CommandSender;
 import org.bukkit.command.TabCompleter;
 import org.bukkit.entity.Player;
 
+import java.io.File;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
@@ -52,6 +53,8 @@ public final class AdminCommand implements CommandExecutor, TabCompleter {
         m.put("login",           new ToggleSpec("seed_obfuscation.intercept_login", true));
         m.put("respawn",         new ToggleSpec("seed_obfuscation.intercept_respawn", true));
         m.put("rotateonrespawn", new ToggleSpec("seed_obfuscation.rotate_on_respawn", false));
+        m.put("globalsounds",    new ToggleSpec("coordinate_protection.spoof_global_sounds", true));
+        m.put("thunder",         new ToggleSpec("coordinate_protection.spoof_distant_thunder", true));
         m.put("enchantrng",      new ToggleSpec("enchantment_rng.enabled", true));
         m.put("enchantpacket",   new ToggleSpec("enchantment_rng.mask_window_property", true));
         m.put("lootrng",         new ToggleSpec("loot_rng.enabled", true));
@@ -63,7 +66,7 @@ public final class AdminCommand implements CommandExecutor, TabCompleter {
         m.put("integrity",       new ToggleSpec("seed_integrity_monitor.enabled", true));
         m.put("slime",           new ToggleSpec("slime_chunk_obfuscation.enabled", false));
         m.put("recon",           new ToggleSpec("structure_recon_monitor.enabled", true));
-        m.put("treasuremap",     new ToggleSpec("treasure_map_protection.enabled", true));
+        m.put("treasuremap",     new ToggleSpec("treasure_map_protection.enabled", false));
         m.put("mapcomponents",   new ToggleSpec("treasure_map_protection.scrub_item_components", true));
         m.put("merchantmaps",    new ToggleSpec("treasure_map_protection.scrub_merchant_offers", true));
         m.put("entitymaps",      new ToggleSpec("treasure_map_protection.scrub_entity_metadata", true));
@@ -95,7 +98,7 @@ public final class AdminCommand implements CommandExecutor, TabCompleter {
         String sub = args[0].toLowerCase(Locale.ROOT);
         switch (sub) {
             case "audit"          -> runIfPermitted(sender, PERM_STATUS, () -> handleAudit(sender));
-            case "generate-salts" -> runIfPermitted(sender, PERM_STATUS, () -> handleGenerateSalts(sender));
+            case "generate-salts" -> runIfPermitted(sender, PERM_STATUS, () -> handleGenerateSalts(sender, args));
             case "reload"         -> runIfPermitted(sender, PERM_MANAGE, () -> handleReload(sender));
             case "toggle"         -> runIfPermitted(sender, PERM_MANAGE, () -> handleToggle(sender, args));
             case "status"         -> runIfPermitted(sender, PERM_STATUS, () -> handleStatus(sender));
@@ -133,19 +136,51 @@ public final class AdminCommand implements CommandExecutor, TabCompleter {
             String partial = args[2].toLowerCase(Locale.ROOT);
             return Arrays.asList("true", "false").stream().filter(s -> s.startsWith(partial)).toList();
         }
+        if (args.length == 2 && args[0].equalsIgnoreCase("generate-salts") && sender.hasPermission(PERM_STATUS)) {
+            String partial = args[1].toLowerCase(Locale.ROOT);
+            return List.of("paper", "spigot").stream().filter(s -> s.startsWith(partial)).toList();
+        }
         if (args.length == 2 && args[0].equalsIgnoreCase("logs") && sender.hasPermission(PERM_STATUS)) {
             return List.of("10", "20", "50");
         }
         return Collections.emptyList();
     }
 
-    private void handleGenerateSalts(CommandSender sender) {
+    private void handleGenerateSalts(CommandSender sender, String[] args) {
+        File root = plugin.resolveServerRoot();
+        boolean usePaperFormat;
+        if (args.length >= 2 && args[1].equalsIgnoreCase("paper")) {
+            usePaperFormat = true;
+        } else if (args.length >= 2 && args[1].equalsIgnoreCase("spigot")) {
+            usePaperFormat = false;
+        } else {
+            boolean hasSpigot = new File(root, "spigot.yml").isFile();
+            boolean hasPaper = new File(new File(root, "config"), "paper-world-defaults.yml").isFile();
+            usePaperFormat = !hasSpigot && hasPaper;
+        }
+
         sender.sendMessage(Component.empty());
-        sender.sendMessage(msg(Component.text(
-                "━━ Generated Random Structure Salts (apply BEFORE world creation) ━━", NamedTextColor.GOLD)));
-        sender.sendMessage(Component.text("world-settings:\n  default:", NamedTextColor.GRAY));
-        for (String line : WorldConfigAuditor.generateRandomSpigotSalts()) {
-            sender.sendMessage(Component.text(line, NamedTextColor.WHITE));
+        if (usePaperFormat) {
+            sender.sendMessage(msg(Component.text(
+                    "━━ Generated Paper 26.4+ Structure Salts (config/paper-world-defaults.yml) ━━",
+                    NamedTextColor.GOLD)));
+            for (String line : WorldConfigAuditor.generateRandomPaper264Salts()) {
+                sender.sendMessage(Component.text(line, NamedTextColor.WHITE));
+            }
+            sender.sendMessage(msg(Component.text(
+                    "Tip: Use '/asc generate-salts spigot' for Paper 26.1-26.3 spigot.yml format.",
+                    NamedTextColor.GRAY)));
+        } else {
+            sender.sendMessage(msg(Component.text(
+                    "━━ Generated Legacy spigot.yml Structure Salts (apply BEFORE world creation) ━━",
+                    NamedTextColor.GOLD)));
+            sender.sendMessage(Component.text("world-settings:\n  default:", NamedTextColor.GRAY));
+            for (String line : WorldConfigAuditor.generateRandomSpigotSalts()) {
+                sender.sendMessage(Component.text(line, NamedTextColor.WHITE));
+            }
+            sender.sendMessage(msg(Component.text(
+                    "Tip: Use '/asc generate-salts paper' for Paper 26.4+ paper-world-defaults.yml format.",
+                    NamedTextColor.GRAY)));
         }
         sender.sendMessage(msg(Component.text(
                 "Never change these on an existing world or chunk borders will clip structures.",
@@ -182,7 +217,7 @@ public final class AdminCommand implements CommandExecutor, TabCompleter {
                 .append(Component.text(grade, gradeColor))));
 
         if (report.paperStructureSeedsRandom()) {
-            sender.sendMessage(statusLine("Paper 26.4+ structure-seeds.generate-random-seeds-for-all", true));
+            sender.sendMessage(statusLine("Paper 26.4+ structure-seeds hardened", true));
         } else if (report.spigotFound()) {
             sender.sendMessage(msg(Component.text("spigot.yml structure salts randomized: ", NamedTextColor.GRAY)
                     .append(Component.text(report.randomizedSpigotSalts() + "/" + report.totalSpigotSalts(),
@@ -203,6 +238,12 @@ public final class AdminCommand implements CommandExecutor, TabCompleter {
         if (report.paperDefaultsFound()) {
             sender.sendMessage(statusLine("Paper feature-seeds.generate-random-seeds-for-all",
                     report.paperFeatureSeedsRandom()));
+            if (report.featureSeedsVerifiedInWorld()) {
+                sender.sendMessage(Component.text("  ")
+                        .append(Component.text("Per-dimension feature-seeds.features", NamedTextColor.GRAY))
+                        .append(Component.text(": ", NamedTextColor.DARK_GRAY))
+                        .append(Component.text(report.featureSeedsInWorldCount() + " generated", NamedTextColor.GREEN)));
+            }
             sender.sendMessage(Component.text("  ")
                     .append(Component.text("Paper anticheat.anti-xray", NamedTextColor.GRAY))
                     .append(Component.text(": ", NamedTextColor.DARK_GRAY))
@@ -210,22 +251,44 @@ public final class AdminCommand implements CommandExecutor, TabCompleter {
                             ? Component.text("enabled (engine-mode " + report.paperAntiXrayEngineMode() + ")",
                                     NamedTextColor.GREEN)
                             : Component.text("disabled", NamedTextColor.RED)));
+            if (!report.paperItemObfuscationEnabled()) {
+                sender.sendMessage(msg(Component.text(
+                        "TIP (ESP hardening): Enable anticheat.obfuscation.items.enable-item-obfuscation in "
+                                + "config/paper-global.yml to hide worn armor enchants/durability and Shulker contents from ESP mods.",
+                        NamedTextColor.GRAY)));
+            }
+            if (report.paperSanitizerBypassRisk()) {
+                sender.sendMessage(msg(Component.text(
+                        "WARNING (ESP/Exploit): config/paper-global.yml unsupported-settings."
+                                + "oversized-item-component-sanitizer.dont-sanitize is non-empty.",
+                        NamedTextColor.RED)));
+            }
+            if (report.paperLodestoneUnobfuscated()) {
+                sender.sendMessage(msg(Component.text(
+                        "NOTE (Compass coord leak): minecraft:lodestone_tracker is excluded from item obfuscation in paper-global.yml.",
+                        NamedTextColor.YELLOW)));
+            }
         } else {
             sender.sendMessage(msg(Component.text(
                     "config/paper-world-defaults.yml not found.", NamedTextColor.GRAY)));
         }
 
+        if (report.exposedPaperSlimeSeed()) {
+            sender.sendMessage(msg(Component.text(
+                    "WARNING: Paper entities.spawning.slime-chunk-seed is still vanilla default 987234911.",
+                    NamedTextColor.RED)));
+        }
         if (report.weakStringLevelSeed()) {
             sender.sendMessage(msg(Component.text(
-                    "WARNING: server.properties 'level-seed' is a non-numeric string (32-bit String.hashCode entropy). "
+                    "WARNING: server.properties 'level-seed' is low-entropy (string hashCode or short numeric seed). "
                             + "Leave it blank or use a full 64-bit signed long on new worlds.",
                     NamedTextColor.RED)));
         }
         if (report.paperDualRandomBugRisk()) {
             sender.sendMessage(msg(Component.text(
-                    "WARNING (Paper 26.4 bug #14587): Enabling both structure-seeds and feature-seeds "
-                            + "auto-randomizers together can silently skip the 261 feature seeds. "
-                            + "Fix: enable structure-seeds alone -> restart -> switch to feature-seeds alone -> restart.",
+                    "WARNING (Paper 26.4 bug #14587): Both auto-randomizers are enabled and per-dimension "
+                            + "feature-seeds.features has 0 entries. Fix: run '/asc generate-salts paper' or "
+                            + "toggle structure-seeds off for one restart.",
                     NamedTextColor.RED)));
         } else if (report.paperFeatureSeedsRandom() && !report.structuresHardened()) {
             sender.sendMessage(msg(Component.text(
@@ -247,7 +310,7 @@ public final class AdminCommand implements CommandExecutor, TabCompleter {
             try {
                 limit = Math.max(1, Math.min(50, Integer.parseInt(args[1])));
             } catch (NumberFormatException e) {
-                sender.sendMessage(msg(Component.text("Limit must be 1–50.", NamedTextColor.RED)));
+                sender.sendMessage(msg(Component.text("Limit must be 1-50.", NamedTextColor.RED)));
                 return;
             }
         }
@@ -334,17 +397,18 @@ public final class AdminCommand implements CommandExecutor, TabCompleter {
         sender.sendMessage(Component.empty());
         sender.sendMessage(msg(Component.text("━━ AntiSeedCracker v"
                 + plugin.getPluginMeta().getVersion() + " ━━", NamedTextColor.GOLD)));
-        sender.sendMessage(statusLine("Stealth Mode",               cfg.isStealthMode()));
-        sender.sendMessage(statusLine("Login / Respawn Spoof",      cfg.isInterceptLogin() || cfg.isInterceptRespawn()));
-        sender.sendMessage(statusLine("Enchant RNG + Window Mask",  cfg.isEnchantmentRngEnabled() && cfg.isMaskEnchantWindowProperty()));
-        sender.sendMessage(statusLine("Loot-Order RNG Shuffle",     cfg.isLootRngEnabled()));
-        sender.sendMessage(statusLine("Map Scrub (5-Channel)",      cfg.isTreasureMapProtectionEnabled()));
-        sender.sendMessage(statusLine("Structure Recon Monitor",    cfg.isStructureReconMonitorEnabled()));
-        sender.sendMessage(statusLine("Command Probing Monitor",    cfg.isCommandProbingMonitorEnabled()));
-        sender.sendMessage(statusLine("/locate Spoof",              cfg.isSpoofLocateEnabled()));
-        sender.sendMessage(statusLine("End Spikes / End Cities",    cfg.isEndSpikesEnabled() || cfg.isEndCitiesEnabled()));
-        sender.sendMessage(statusLine("Eye of Ender / Slime",       cfg.isEyeOfEnderEnabled() || cfg.isSlimeChunkObfuscationEnabled()));
-        sender.sendMessage(statusLine("Audit Log (TSV)",            plugin.getDatabaseManager() != null));
+        sender.sendMessage(statusLine("Stealth Mode",                cfg.isStealthMode()));
+        sender.sendMessage(statusLine("Login / Respawn Spoof",       cfg.isInterceptLogin() || cfg.isInterceptRespawn()));
+        sender.sendMessage(statusLine("Global Sound / Thunder Shield", cfg.isSpoofGlobalSounds() || cfg.isSpoofDistantThunder()));
+        sender.sendMessage(statusLine("Enchant RNG + Netty Mask",    cfg.isEnchantmentRngEnabled() && cfg.isMaskEnchantWindowProperty()));
+        sender.sendMessage(statusLine("Loot-Order RNG Shuffle",      cfg.isLootRngEnabled()));
+        sender.sendMessage(statusLine("Map Scrub (8-Channel)",       cfg.isTreasureMapProtectionEnabled()));
+        sender.sendMessage(statusLine("Structure Recon Monitor",     cfg.isStructureReconMonitorEnabled()));
+        sender.sendMessage(statusLine("Command Probing Monitor",     cfg.isCommandProbingMonitorEnabled()));
+        sender.sendMessage(statusLine("/locate Spoof",               cfg.isSpoofLocateEnabled()));
+        sender.sendMessage(statusLine("End Spikes / End Cities",     cfg.isEndSpikesEnabled() || cfg.isEndCitiesEnabled()));
+        sender.sendMessage(statusLine("Eye of Ender / Slime",        cfg.isEyeOfEnderEnabled() || cfg.isSlimeChunkObfuscationEnabled()));
+        sender.sendMessage(statusLine("Audit Log (TSV)",             plugin.getDatabaseManager() != null));
         sender.sendMessage(Component.empty());
     }
 
@@ -390,7 +454,7 @@ public final class AdminCommand implements CommandExecutor, TabCompleter {
         sender.sendMessage(msg(Component.text("Version:  " + plugin.getPluginMeta().getVersion(), NamedTextColor.WHITE)));
         sender.sendMessage(msg(Component.text("Platform: " + PlatformUtil.name(), NamedTextColor.WHITE)));
         if (uc != null && !uc.isUpToDate() && uc.getLatestVersion() != null) {
-            sender.sendMessage(msg(Component.text("Update:   v" + uc.getLatestVersion() + " available", NamedTextColor.YELLOW)));
+            sender.sendMessage(msg(Component.text("Update:   v" + uc.getLatestVersion() + " available (" + uc.getProjectUrl() + ")", NamedTextColor.YELLOW)));
         }
         sender.sendMessage(Component.empty());
     }
@@ -399,12 +463,12 @@ public final class AdminCommand implements CommandExecutor, TabCompleter {
         sender.sendMessage(Component.empty());
         sender.sendMessage(msg(Component.text("━━ AntiSeedCracker Commands ━━", NamedTextColor.GOLD)));
         if (sender.hasPermission(PERM_STATUS)) {
-            sender.sendMessage(helpLine("/asc audit",          "Audit spigot.yml, Paper 26.1–26.4 & level-seed"));
-            sender.sendMessage(helpLine("/asc generate-salts", "Print 21 SecureRandom structure salts for new worlds"));
-            sender.sendMessage(helpLine("/asc status",         "Show active protection layers"));
-            sender.sendMessage(helpLine("/asc stats",          "Show audit log event totals"));
-            sender.sendMessage(helpLine("/asc logs [limit]",   "Show 1–50 most recent audit events"));
-            sender.sendMessage(helpLine("/asc info",           "Show version and platform"));
+            sender.sendMessage(helpLine("/asc audit",                     "Audit spigot.yml, Paper 26.1-26.4.1 & level-seed"));
+            sender.sendMessage(helpLine("/asc generate-salts [paper|spigot]", "Print SecureRandom structure salts for new worlds"));
+            sender.sendMessage(helpLine("/asc status",                    "Show active protection layers"));
+            sender.sendMessage(helpLine("/asc stats",                     "Show audit log event totals"));
+            sender.sendMessage(helpLine("/asc logs [limit]",              "Show 1-50 most recent audit events"));
+            sender.sendMessage(helpLine("/asc info",                      "Show version and platform"));
         }
         if (sender.hasPermission(PERM_MANAGE)) {
             sender.sendMessage(helpLine("/asc reload", "Reload config and restart listeners"));
