@@ -255,7 +255,7 @@ public final class CommandUtil {
             if (tokenStart < 0) {
                 tokenStart = i;
             }
-            if (c == '"' || c == '\'') {
+            if ((c == '"' || c == '\'') && (tokenStart == i || bracketDepth > 0)) {
                 activeQuote = c;
             } else if (c == '[' || c == '{') {
                 bracketDepth++;
@@ -266,10 +266,34 @@ public final class CommandUtil {
         if (tokenStart >= 0) {
             out.add(new Token(s.substring(tokenStart, n), tokenStart, n));
         }
+        // Fail-safe: unclosed quotes or brackets (e.g. score holder "a[b") must not swallow trailing "run".
+        if (activeQuote != 0 || bracketDepth > 0) {
+            return tokenizeWhitespace(s);
+        }
         return out;
     }
 
-    private static int indexOfWhitespace(String s) {
+    private static List<Token> tokenizeWhitespace(String s) {
+        List<Token> out = new ArrayList<>();
+        int n = s.length();
+        int tokenStart = -1;
+        for (int i = 0; i < n; i++) {
+            if (Character.isWhitespace(s.charAt(i))) {
+                if (tokenStart >= 0) {
+                    out.add(new Token(s.substring(tokenStart, i), tokenStart, i));
+                    tokenStart = -1;
+                }
+            } else if (tokenStart < 0) {
+                tokenStart = i;
+            }
+        }
+        if (tokenStart >= 0) {
+            out.add(new Token(s.substring(tokenStart, n), tokenStart, n));
+        }
+        return out;
+    }
+
+    public static int indexOfWhitespace(String s) {
         for (int i = 0; i < s.length(); i++) {
             if (Character.isWhitespace(s.charAt(i))) return i;
         }

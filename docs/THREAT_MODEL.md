@@ -1,4 +1,4 @@
-# AntiSeedCracker Threat Model (`v6.2.0`)
+# AntiSeedCracker Threat Model (`v6.3.0`)
 
 This document defines the adversary capabilities, STRIDE threat surface, honest mitigation boundaries, and automated empirical proofs for AntiSeedCracker on Minecraft `26.1`–`26.4.1`.
 
@@ -20,12 +20,12 @@ This document defines the adversary capabilities, STRIDE threat surface, honest 
 | Rapid multi-structure SeedCrackerX reconnaissance | Information Disclosure | `StructureReconMonitor` (Recon Intelligence 2.0: dual liftable/regular bits, Shannon entropy, path straightness, circular heading entropy) | Enabled (Alert-Only) | Strictly alert-only; never auto-bans. A slow, patient attacker mimicking normal exploration over days cannot be distinguished mathematically without harming legitimate players. |
 | Vanilla structure salts, Paper `#14587`, default `slime-chunk-seed`, `level-seed` entropy | Configuration Tampering / Disclosure | `WorldConfigAuditor` (`/asc audit`, `/asc generate-salts`) | Enabled | Plugin cannot rewrite `paper-world-defaults.yml` safely at runtime; flags exact gaps and Paper `#14587` (`0` generated `feature-seeds.features`) with `FAIL` in `/asc verify`. |
 | **Bedrock Floor/Roof Pattern Cracking** (`Nether_Bedrock_Cracker`) | Information Disclosure | `WorldConfigAuditor` scans `<world>/datapacks/` for `worldgen/material_rule` / `noise_settings` overrides | Audit Enabled | **Honest Boundary**: Bedrock placement is baked during chunk generation and cannot be fixed retroactively by a packet plugin without causing visible seams. On **MC `26.3`–`26.4.1`** (`pack.mcmeta` `min_format: [121, 0]`, `max_format: [129, 0]`), Mojang modularized bedrock into standalone `data/minecraft/worldgen/material_rule/bedrock_floor.json` and `bedrock_roof.json` files (e.g., managed dynamically by [SeedVeil](https://hangar.papermc.io/mrpunky/SeedVeil) on new worlds). |
-| Explorer Map structure coords (incl. `26.3+` Abandoned Camp) | Information Disclosure | `MapSeedInterceptor` (8-channel scrubber with recursive Bundle/Shulker inspection) | Opt-in (`false`) | Disabled by default to preserve vanilla Cartographer/Buried Treasure gameplay. |
+| Explorer Map structure coords (incl. `26.3+` Abandoned Camp) | Information Disclosure | `MapSeedInterceptor` (8-channel scrubber with recursive Bundle/Shulker inspection and macro-cell coordinate anchoring) | Enabled | Toggleable via `treasure_map_protection.enabled` or `/asc toggle treasuremap`. |
 | Diagnostic report secret/PII leakage or HTML XSS | Information Disclosure / Tampering | `DiagnosticReportGenerator` (allowlist-only DTO, zero-JS strict CSP, HTML escaping, BiDi stripping, symlink rejection, atomic write, 10-bundle cap) | Enabled | Never reads or emits world seeds, `secret.key`, IPs, OS paths, player PII, or raw logs. |
 
 ## Empirical Proof Matrix (`mvn clean verify`)
 
-Every critical security claim is backed by deterministic, automated JUnit 5 verification in `src/test/java/me/sunsetrqsv/antiseedcracker/security/` and runs on every commit via GitHub Actions (`.github/workflows/ci.yml`):
+Every critical security claim is backed by deterministic, automated JUnit 5 verification in `src/test/java/me/sunsetrqsv/antiseedcracker/security/` and runs on every commit via GitHub Actions (`.github/workflows/build.yml`):
 
 | Test Suite | Empirical Proof Executed | Pass Threshold |
 | --- | --- | --- |

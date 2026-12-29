@@ -16,8 +16,10 @@ public final class FoliaSchedulerUtil {
     public static CancelableTask scheduleAsyncRepeating(Plugin plugin, Runnable task,
                                                         long initialDelayMs, long periodMs) {
         if (PlatformUtil.IS_PAPER) {
+            long safeInitMs = Math.max(1L, initialDelayMs);
+            long safePeriodMs = Math.max(1L, periodMs);
             ScheduledTask handle = plugin.getServer().getAsyncScheduler()
-                    .runAtFixedRate(plugin, t -> task.run(), initialDelayMs, periodMs, TimeUnit.MILLISECONDS);
+                    .runAtFixedRate(plugin, t -> task.run(), safeInitMs, safePeriodMs, TimeUnit.MILLISECONDS);
             return handle::cancel;
         }
         long delayTicks  = Math.max(1L, initialDelayMs / 50L);

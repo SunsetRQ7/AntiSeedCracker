@@ -20,6 +20,7 @@ import java.util.UUID;
 public final class AntiSeedCrackerService implements AntiSeedCrackerAPI {
 
     private final AntiSeedCrackerPlugin plugin;
+    private final ThreadLocal<Boolean> firingVerifiedEvent = ThreadLocal.withInitial(() -> Boolean.FALSE);
 
     public AntiSeedCrackerService(AntiSeedCrackerPlugin plugin) {
         this.plugin = Objects.requireNonNull(plugin, "plugin");
@@ -41,9 +42,16 @@ public final class AntiSeedCrackerService implements AntiSeedCrackerAPI {
         List<ProtectionOutcome> outcomes = report.checks().stream()
                 .map(ProtectionOutcome::from)
                 .toList();
-        boolean async = !plugin.getServer().isPrimaryThread();
-        plugin.getServer().getPluginManager()
-                .callEvent(new ProtectionVerifiedEvent(report, outcomes, async));
+        if (!Boolean.TRUE.equals(firingVerifiedEvent.get())) {
+            firingVerifiedEvent.set(Boolean.TRUE);
+            try {
+                boolean async = !plugin.getServer().isPrimaryThread();
+                plugin.getServer().getPluginManager()
+                        .callEvent(new ProtectionVerifiedEvent(report, outcomes, async));
+            } finally {
+                firingVerifiedEvent.remove();
+            }
+        }
         return report;
     }
 

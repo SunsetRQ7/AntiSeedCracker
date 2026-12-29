@@ -122,7 +122,6 @@ public final class MapSeedInterceptor extends PacketListenerAbstract {
             }
         } catch (Exception e) {
             event.setLastUsedWrapper(null);
-            event.markForReEncode(false);
             plugin.getLogger().fine("[ASC] MapSeedInterceptor MAP_DATA skipped: " + e.getMessage());
         }
     }
@@ -140,7 +139,6 @@ public final class MapSeedInterceptor extends PacketListenerAbstract {
             }
         } catch (Exception e) {
             event.setLastUsedWrapper(null);
-            event.markForReEncode(false);
             plugin.getLogger().fine("[ASC] MapSeedInterceptor SET_SLOT skipped: " + e.getMessage());
         }
     }
@@ -169,7 +167,6 @@ public final class MapSeedInterceptor extends PacketListenerAbstract {
             }
         } catch (Exception e) {
             event.setLastUsedWrapper(null);
-            event.markForReEncode(false);
             plugin.getLogger().fine("[ASC] MapSeedInterceptor WINDOW_ITEMS skipped: " + e.getMessage());
         }
     }
@@ -187,7 +184,6 @@ public final class MapSeedInterceptor extends PacketListenerAbstract {
             }
         } catch (Exception e) {
             event.setLastUsedWrapper(null);
-            event.markForReEncode(false);
             plugin.getLogger().fine("[ASC] MapSeedInterceptor SET_CURSOR_ITEM skipped: " + e.getMessage());
         }
     }
@@ -205,7 +201,6 @@ public final class MapSeedInterceptor extends PacketListenerAbstract {
             }
         } catch (Exception e) {
             event.setLastUsedWrapper(null);
-            event.markForReEncode(false);
             plugin.getLogger().fine("[ASC] MapSeedInterceptor SET_PLAYER_INVENTORY skipped: " + e.getMessage());
         }
     }
@@ -233,7 +228,6 @@ public final class MapSeedInterceptor extends PacketListenerAbstract {
             }
         } catch (Exception e) {
             event.setLastUsedWrapper(null);
-            event.markForReEncode(false);
             plugin.getLogger().fine("[ASC] MapSeedInterceptor MERCHANT_OFFERS skipped: " + e.getMessage());
         }
     }
@@ -265,7 +259,6 @@ public final class MapSeedInterceptor extends PacketListenerAbstract {
         } catch (Exception e) {
             // Never allow unknown 26.4+/datapack entity metadata types to trigger PacketEvents re-encode or disconnect.
             event.setLastUsedWrapper(null);
-            event.markForReEncode(false);
             plugin.getLogger().fine("[ASC] MapSeedInterceptor ENTITY_METADATA skipped: " + e.getMessage());
         }
     }
@@ -294,7 +287,6 @@ public final class MapSeedInterceptor extends PacketListenerAbstract {
             }
         } catch (Exception e) {
             event.setLastUsedWrapper(null);
-            event.markForReEncode(false);
             plugin.getLogger().fine("[ASC] MapSeedInterceptor ENTITY_EQUIPMENT skipped: " + e.getMessage());
         }
     }
@@ -415,15 +407,28 @@ public final class MapSeedInterceptor extends PacketListenerAbstract {
 
     public static byte fakeCoordinate(long sessionSalt, int mapId, String typeName,
                                       byte origX, byte origY, boolean axisY) {
-        return (byte) mix64(sessionSalt, mapId, typeName.hashCode(), origX, origY, axisY);
+        int typeHash = java.util.Objects.hashCode(typeName);
+        return (byte) mix64(sessionSalt, mapId, typeHash, origX, origY, axisY);
     }
 
     public static double fakeWorldCoord(long sessionSalt, int mapId, String typeName,
                                         double origX, double origZ, boolean axisZ) {
-        long h = mix64(sessionSalt, mapId, typeName.hashCode(),
-                (long) Math.floor(origX), (long) Math.floor(origZ), axisZ);
-        int offset = (int) (Math.floorMod(h, 8192L) - 4096L);
-        return (offset & ~15) + 8.0;
+        if (!Double.isFinite(origX) || !Double.isFinite(origZ)) {
+            return 8.0;
+        }
+        double clampedX = Math.max(-30_000_000.0, Math.min(30_000_000.0, origX));
+        double clampedZ = Math.max(-30_000_000.0, Math.min(30_000_000.0, origZ));
+        double origAxis = axisZ ? clampedZ : clampedX;
+        long cellOrigin = Math.floorDiv((long) Math.floor(origAxis), 4096L) * 4096L;
+        int typeHash = java.util.Objects.hashCode(typeName);
+        long h = mix64(sessionSalt, mapId, typeHash,
+                (long) Math.floor(clampedX), (long) Math.floor(clampedZ), axisZ);
+        int offset = (int) Math.floorMod(h, 4096L);
+        double candidate = (double) cellOrigin + (offset & ~15) + 8.0;
+        if (Double.compare(candidate, origAxis) == 0) {
+            candidate = (offset + 16 < 4096) ? candidate + 16.0 : candidate - 16.0;
+        }
+        return candidate;
     }
 
     private static long mix64(long salt, int mapId, int typeHash, long a, long b, boolean axis) {

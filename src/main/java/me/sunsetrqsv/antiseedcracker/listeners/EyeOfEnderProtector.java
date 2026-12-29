@@ -41,41 +41,21 @@ public final class EyeOfEnderProtector implements Listener {
 
         int min = plugin.getPluginConfig().getFakeStrongholdMinDist();
         int max = plugin.getPluginConfig().getFakeStrongholdMaxDist();
-
-        int[] fakeTarget;
-        int targetY;
-        if (shooterUUID != null) {
-            int[] stored = plugin.getSeedManager().getFakeStronghold(shooterUUID);
-            fakeTarget = stored != null
-                    ? stored
-                    : plugin.getSeedManager().assignFakeStronghold(shooterPlayer, min, max);
-            targetY = plugin.getSeedManager().getFakeStrongholdY(shooterUUID, eye.getLocation().getBlockY());
-        } else {
-            fakeTarget = plugin.getSeedManager().assignFakeStrongholdAround(
-                    null, 0, 0, world.getMinHeight(), world.getMaxHeight(), min, max);
-            int minY = world.getMinHeight() + 8;
-            int maxY = Math.max(minY + 1, Math.min(world.getMaxHeight() - 8, minY + 72));
-            targetY = minY + ThreadLocalRandom.current().nextInt(maxY - minY);
-        }
-
         Location eyeLoc = eye.getLocation();
-        double dx = fakeTarget[0] - eyeLoc.getX();
-        double dz = fakeTarget[1] - eyeLoc.getZ();
 
-        // Re-roll if the player reached the fake coordinate so it never snaps back to the real stronghold.
-        if (dx * dx + dz * dz < 4.0) {
-            fakeTarget = plugin.getSeedManager().assignFakeStrongholdAround(
-                    shooterUUID,
-                    eyeLoc.getBlockX(), eyeLoc.getBlockZ(),
-                    world.getMinHeight(), world.getMaxHeight(),
-                    min, max
-            );
-            targetY = plugin.getSeedManager().getFakeStrongholdY(shooterUUID, eyeLoc.getBlockY());
-        }
+        int[] fakeXyz = plugin.getSeedManager().deriveDeterministicFakeStronghold(
+                world.getUID(),
+                eyeLoc.getBlockX(),
+                eyeLoc.getBlockZ(),
+                world.getMinHeight(),
+                world.getMaxHeight(),
+                min,
+                max
+        );
 
-        final int targetX = fakeTarget[0];
-        final int targetZ = fakeTarget[1];
-        final int finalY  = targetY;
+        final int targetX = fakeXyz[0];
+        final int finalY  = fakeXyz[1];
+        final int targetZ = fakeXyz[2];
 
         try {
             applyRedirect(eye, world, targetX, finalY, targetZ);
@@ -101,8 +81,8 @@ public final class EyeOfEnderProtector implements Listener {
     private static void applyRedirect(EnderSignal eye, World world,
                                       int targetX, int targetY, int targetZ) {
         Location eyeLoc = eye.getLocation();
-        double dx = targetX - eyeLoc.getX();
-        double dz = targetZ - eyeLoc.getZ();
+        double dx = (targetX + 0.5) - eyeLoc.getX();
+        double dz = (targetZ + 0.5) - eyeLoc.getZ();
         double distTarget = Math.sqrt(dx * dx + dz * dz);
 
         if (distTarget >= 1.0) {

@@ -1,5 +1,6 @@
 package me.sunsetrqsv.antiseedcracker.config;
 
+import org.bukkit.configuration.InvalidConfigurationException;
 import org.bukkit.configuration.file.YamlConfiguration;
 
 import java.io.File;
@@ -32,7 +33,16 @@ public final class ConfigMigrator {
             return false;
         }
 
-        YamlConfiguration current = YamlConfiguration.loadConfiguration(configFile);
+        YamlConfiguration current = new YamlConfiguration();
+        try {
+            current.load(configFile);
+        } catch (InvalidConfigurationException | IOException e) {
+            if (logger != null) {
+                logger.warning("[AntiSeedCracker] Config migration skipped because config.yml could not be parsed: "
+                        + e.getMessage());
+            }
+            return false;
+        }
         int existingVersion = current.getInt("config_version", 0);
         String currentModrinthId = current.getString("update_checker.modrinth_id", "");
         boolean needsModrinthFix = LEGACY_MODRINTH_PLACEHOLDER.equals(currentModrinthId);

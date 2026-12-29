@@ -86,10 +86,8 @@ public final class EndSpikeProtector implements Listener {
         UUID worldUid = world.getUID();
         if (!pollingWorlds.add(worldUid)) return;
 
-        FoliaSchedulerUtil.runAtChunk(plugin, world, 0, 0, () -> {
-            world.getPersistentDataContainer().set(modifiedKey, PersistentDataType.BOOLEAN, false);
-            schedulePollForRespawnEnd(worldUid, 0);
-        });
+        FoliaSchedulerUtil.runAtChunk(plugin, world, 0, 0,
+                () -> schedulePollForRespawnEnd(worldUid, 0, false));
     }
 
     private boolean shouldProcess(World world) {
@@ -113,7 +111,7 @@ public final class EndSpikeProtector implements Listener {
                 || phase == RespawnPhase.SUMMONING_DRAGON) {
             UUID worldUid = world.getUID();
             if (pollingWorlds.add(worldUid)) {
-                schedulePollForRespawnEnd(worldUid, 0);
+                schedulePollForRespawnEnd(worldUid, 0, true);
             }
             return;
         }
@@ -210,18 +208,25 @@ public final class EndSpikeProtector implements Listener {
     }
 
     private static int measureObsidianRadius(World world, int cx, int y, int cz) {
-        int r = 1;
-        while (r <= 5 && world.getBlockAt(cx + r, y, cz).getType() == Material.OBSIDIAN) {
-            r++;
+        int best = 2;
+        int[][] dirs = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}};
+        for (int[] d : dirs) {
+            int r = 1;
+            while (r <= 5
+                    && world.isChunkLoaded((cx + d[0] * r) >> 4, (cz + d[1] * r) >> 4)
+                    && world.getBlockAt(cx + d[0] * r, y, cz + d[1] * r).getType() == Material.OBSIDIAN) {
+                r++;
+            }
+            best = Math.max(best, r - 1);
         }
-        return Math.max(2, r - 1);
+        return Math.min(5, best);
     }
 
     private static void fillObsidianDisk(World world, int cx, int y, int cz, int radius) {
         int rSq = radius * radius + 1;
         for (int dx = -radius; dx <= radius; dx++) {
             for (int dz = -radius; dz <= radius; dz++) {
-                if (dx * dx + dz * dz <= rSq) {
+                if (dx * dx + dz * dz <= rSq && world.isChunkLoaded((cx + dx) >> 4, (cz + dz) >> 4)) {
                     Block b = world.getBlockAt(cx + dx, y, cz + dz);
                     if (b.getType() == Material.AIR || b.getType() == Material.IRON_BARS) {
                         b.setType(Material.OBSIDIAN, false);
@@ -244,8 +249,8 @@ public final class EndSpikeProtector implements Listener {
             for (int dz = -2; dz <= 2; dz++) {
                 boolean isWall = Math.abs(dx) == 2 || Math.abs(dz) == 2;
                 for (int dy = 1; dy <= 3; dy++) {
-                    if (isWall || dy == 3) {
-                        world.getBlockAt(cx + dx, capY + dy, cz + dz).setType(Material.IRON_BARS, false);
+                    if ((isWall || dy == 3) && world.isChunkLoaded((cx + dx) >> 4, (cz + dz) >> 4)) {
+                        world.getBlockAt(cx + dx, capY + dy, cz + dz).setType(Material.IRON_BARS, true);
                     }
                 }
             }
@@ -255,6 +260,7 @@ public final class EndSpikeProtector implements Listener {
     private static void clearPillarLayer(World world, int cx, int y, int cz, int radius) {
         for (int dx = -radius; dx <= radius; dx++) {
             for (int dz = -radius; dz <= radius; dz++) {
+                if (!world.isChunkLoaded((cx + dx) >> 4, (cz + dz) >> 4)) continue;
                 Block b = world.getBlockAt(cx + dx, y, cz + dz);
                 Material type = b.getType();
                 if (type == Material.OBSIDIAN || type == Material.IRON_BARS || type == Material.FIRE) {
@@ -264,7 +270,7 @@ public final class EndSpikeProtector implements Listener {
         }
     }
 
-    private void schedulePollForRespawnEnd(UUID worldUid, int attemptCount) {
+    private void schedulePollForRespawnEnd(UUID worldUid, int attemptCount, boolean sawSummoning) {
         if (!pollingWorlds.contains(worldUid)) return;
         World world = Bukkit.getWorld(worldUid);
         if (world == null) {
@@ -273,7 +279,9 @@ public final class EndSpikeProtector implements Listener {
         }
         if (attemptCount > 300) {
             pollingWorlds.remove(worldUid);
-            scheduleModification(world);
+            if (sawSummoning) {
+                scheduleModification(world);
+            }
             return;
         }
         FoliaSchedulerUtil.runAtChunkDelayed(plugin, world, 0, 0, () -> {
@@ -289,10 +297,19 @@ public final class EndSpikeProtector implements Listener {
                     || phase == RespawnPhase.SUMMONING_PILLARS
                     || phase == RespawnPhase.SUMMONING_DRAGON;
             if (summoning) {
-                schedulePollForRespawnEnd(worldUid, attemptCount + 1);
-            } else {
+                if (!sawSummoning) {
+                    liveWorld.getPersistentDataContainer().set(modifiedKey, PersistentDataType.BOOLEAN, false);
+                }
+                schedulePollForRespawnEnd(worldUid, attemptCount + 1, true);
+            } else if (sawSummoning) {
                 pollingWorlds.remove(worldUid);
                 scheduleModification(liveWorld);
+            } else if (attemptCount < 10) {
+                // Grace window (10s) for player to finish placing the remaining 3 End crystals.
+                schedulePollForRespawnEnd(worldUid, attemptCount + 1, false);
+            } else {
+                // No dragon respawn actually started; avoid spam-reshuffling pillars on a single crystal.
+                pollingWorlds.remove(worldUid);
             }
         }, 20L);
     }

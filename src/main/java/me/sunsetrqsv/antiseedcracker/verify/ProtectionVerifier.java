@@ -145,9 +145,16 @@ public final class ProtectionVerifier {
                     "SeedManager unavailable.");
         }
         UUID probeId = new UUID(0L, 0L);
-        long a1 = seedManager.getOrCreateFakeSeed(probeId, true, "verify_world_a");
-        long a2 = seedManager.getOrCreateFakeSeed(probeId, true, "verify_world_a_nether");
-        long b1 = seedManager.getOrCreateFakeSeed(probeId, true, "verify_world_b");
+        long a1;
+        long a2;
+        long b1;
+        try {
+            a1 = seedManager.getOrCreateFakeSeed(probeId, true, "verify_world_a");
+            a2 = seedManager.getOrCreateFakeSeed(probeId, true, "verify_world_a_nether");
+            b1 = seedManager.getOrCreateFakeSeed(probeId, true, "verify_world_b");
+        } finally {
+            seedManager.removePlayer(probeId);
+        }
         if (a1 != a2 || a1 == b1) {
             return new CheckResult("hashed_seed_protection", "Hashed Seed Protection",
                     Status.FAIL, EvidenceSource.RUNTIME_PROBE, elapsedMicros(t0),
@@ -212,12 +219,20 @@ public final class ProtectionVerifier {
                     Status.WARNING, EvidenceSource.RUNTIME_PROBE, elapsedMicros(t0),
                     "RNG active, but Netty property-3 SGA mask is disabled or inactive.");
         }
-        short sampleRaw = (short) 0x4A20;
-        short masked = EnchantmentPacketInterceptor.maskEnchantSeed(sampleRaw, seedManager.getSessionSalt());
-        if ((masked & 0x000F) != 0 || masked == sampleRaw) {
+        long salt = seedManager.getSessionSalt();
+        short s0 = (short) 0x4A20;
+        short s1 = (short) 0x1B80;
+        short s2 = (short) 0x7F10;
+        short m0 = EnchantmentPacketInterceptor.maskEnchantSeed(s0, salt);
+        short m1 = EnchantmentPacketInterceptor.maskEnchantSeed(s1, salt);
+        short m2 = EnchantmentPacketInterceptor.maskEnchantSeed(s2, salt);
+        boolean lowNibbleZero = (m0 & 0x000F) == 0 && (m1 & 0x000F) == 0 && (m2 & 0x000F) == 0;
+        boolean allIdentity = (m0 == s0) && (m1 == s1) && (m2 == s2);
+        boolean allConstant = (m0 == m1) && (m1 == m2);
+        if (!lowNibbleZero || allIdentity || allConstant) {
             return new CheckResult("enchantment_rng", "Enchantment RNG",
                     Status.FAIL, EvidenceSource.RUNTIME_PROBE, elapsedMicros(t0),
-                    "Netty property-3 mask self-test returned invalid or identity seed.");
+                    "Netty property-3 mask self-test failed 3-sample invariant check.");
         }
         return new CheckResult("enchantment_rng", "Enchantment RNG",
                 Status.PASS, EvidenceSource.RUNTIME_PROBE, elapsedMicros(t0),
@@ -284,7 +299,7 @@ public final class ProtectionVerifier {
         if (!enabled) {
             return new CheckResult("explorer_map_scrubber", "Explorer Map Scrubber",
                     Status.OPT_IN, EvidenceSource.CONFIG_SNAPSHOT, elapsedMicros(t0),
-                    "Disabled by default (opt-in) to preserve vanilla explorer maps.");
+                    "Disabled in config (treasure_map_protection.enabled=false).");
         }
         if (!packetEventsReady || seedManager == null) {
             return new CheckResult("explorer_map_scrubber", "Explorer Map Scrubber",

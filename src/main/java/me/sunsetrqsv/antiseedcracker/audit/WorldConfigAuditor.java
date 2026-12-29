@@ -292,9 +292,9 @@ public final class WorldConfigAuditor {
         try (ZipFile zf = new ZipFile(zipFile)) {
             Enumeration<? extends ZipEntry> entries = zf.entries();
             int count = 0;
-            while (entries.hasMoreElements() && ++count <= MAX_DATAPACK_SCAN_ITEMS * 4) {
+            while (entries.hasMoreElements() && ++count <= MAX_DATAPACK_SCAN_ITEMS * 16) {
                 ZipEntry ze = entries.nextElement();
-                if (!ze.isDirectory() && isBedrockWorldgenRulePath(ze.getName())) {
+                if (!ze.isDirectory() && isBedrockWorldgenRulePath(ze.getName().replace('\\', '/'))) {
                     return true;
                 }
             }

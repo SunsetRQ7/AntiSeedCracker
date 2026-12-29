@@ -8,6 +8,8 @@ import me.sunsetrqsv.antiseedcracker.AntiSeedCrackerPlugin;
 import me.sunsetrqsv.antiseedcracker.scheduler.FoliaSchedulerUtil;
 
 import java.net.URI;
+import java.net.URLEncoder;
+import java.nio.charset.StandardCharsets;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
@@ -55,7 +57,7 @@ public final class UpdateChecker {
     public String  getLatestVersion()  { return latestVersion; }
     public boolean isUpToDate()        { return upToDate; }
     public String  getCurrentVersion() { return currentVersion; }
-    public String  getProjectUrl()     { return String.format(PROJECT_URL, projectId); }
+    public String  getProjectUrl()     { return String.format(PROJECT_URL, encodePathSegment(projectId)); }
 
     /**
      * Numeric multi-segment SemVer comparison (handles 3- or 4-part versions like 3.5.0.3 vs 5.3.0,
@@ -64,7 +66,7 @@ public final class UpdateChecker {
      * than {@code 5.3.0}).
      */
     public static boolean isNewerVersion(String candidate, String current) {
-        if (candidate == null || current == null) return false;
+        if (candidate == null || current == null || candidate.isBlank() || current.isBlank()) return false;
         int[] a = parseVersionParts(candidate);
         int[] b = parseVersionParts(current);
         int max = Math.max(a.length, b.length);
@@ -73,9 +75,12 @@ public final class UpdateChecker {
             int vb = i < b.length ? b[i] : 0;
             if (va != vb) return va > vb;
         }
-        boolean candPre = hasPreRelease(candidate);
-        boolean currPre = hasPreRelease(current);
-        return !candPre && currPre;
+        String candPre = extractPreRelease(candidate);
+        String currPre = extractPreRelease(current);
+        if (candPre == null && currPre == null) return false;
+        if (candPre == null) return true;
+        if (currPre == null) return false;
+        return comparePreRelease(candPre, currPre) > 0;
     }
 
     /**
@@ -112,11 +117,37 @@ public final class UpdateChecker {
         return el.getAsString();
     }
 
-    private static boolean hasPreRelease(String version) {
+    private static String extractPreRelease(String version) {
         String clean = version.trim();
         int plus = clean.indexOf('+');
         if (plus >= 0) clean = clean.substring(0, plus);
-        return clean.indexOf('-') >= 0;
+        int dash = clean.indexOf('-');
+        return dash >= 0 && dash + 1 < clean.length() ? clean.substring(dash + 1) : null;
+    }
+
+    private static int comparePreRelease(String a, String b) {
+        String[] pa = a.split("\\.");
+        String[] pb = b.split("\\.");
+        int min = Math.min(pa.length, pb.length);
+        for (int i = 0; i < min; i++) {
+            if (pa[i].equals(pb[i])) continue;
+            boolean na = pa[i].chars().allMatch(Character::isDigit) && !pa[i].isEmpty();
+            boolean nb = pb[i].chars().allMatch(Character::isDigit) && !pb[i].isEmpty();
+            if (na && nb) {
+                try {
+                    return Integer.compare(Integer.parseInt(pa[i]), Integer.parseInt(pb[i]));
+                } catch (NumberFormatException ignored) { }
+            }
+            if (na) return -1;
+            if (nb) return 1;
+            return pa[i].compareTo(pb[i]);
+        }
+        return Integer.compare(pa.length, pb.length);
+    }
+
+    private static String encodePathSegment(String value) {
+        if (value == null) return "";
+        return URLEncoder.encode(value.trim(), StandardCharsets.UTF_8).replace("+", "%20");
     }
 
     private static int[] parseVersionParts(String version) {
@@ -147,7 +178,7 @@ public final class UpdateChecker {
                 .build()) {
 
             HttpRequest request = HttpRequest.newBuilder()
-                    .uri(URI.create(String.format(API_URL, projectId)))
+                    .uri(URI.create(String.format(API_URL, encodePathSegment(projectId))))
                     .header("User-Agent", String.format(USER_AGENT, currentVersion))
                     .header("Accept", "application/json")
                     .timeout(Duration.ofSeconds(10))
@@ -173,7 +204,12 @@ public final class UpdateChecker {
                 return;
             }
 
-            JsonArray versions = JsonParser.parseString(response.body()).getAsJsonArray();
+            JsonElement parsed = JsonParser.parseString(response.body());
+            if (!parsed.isJsonArray()) {
+                log.fine("[AntiSeedCracker] Update checker: unexpected non-array JSON response.");
+                return;
+            }
+            JsonArray versions = parsed.getAsJsonArray();
             String selected = selectLatestReleaseVersion(versions);
             if (selected == null) return;
 

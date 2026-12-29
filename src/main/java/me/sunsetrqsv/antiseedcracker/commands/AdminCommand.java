@@ -61,7 +61,7 @@ public final class AdminCommand implements CommandExecutor, TabCompleter {
             List.of("audit", "generate-salts", "status", "stats", "logs", "info", "help");
     private static final List<String> MANAGE_SUBCOMMANDS = List.of("reload", "toggle");
 
-    private record ToggleSpec(String configPath, boolean defaultValue) {}
+    public record ToggleSpec(String configPath, boolean defaultValue) {}
 
     private static final Map<String, ToggleSpec> TOGGLE_SPECS = buildToggleSpecs();
 
@@ -77,20 +77,24 @@ public final class AdminCommand implements CommandExecutor, TabCompleter {
         m.put("enchantpacket",   new ToggleSpec("enchantment_rng.mask_window_property", true));
         m.put("lootrng",         new ToggleSpec("loot_rng.enabled", true));
         m.put("auditor",         new ToggleSpec("config_auditor.enabled", true));
-        m.put("endspikes",       new ToggleSpec("structure_protection.end_spikes.enabled", false));
-        m.put("endcities",       new ToggleSpec("structure_protection.end_cities.enabled", false));
+        m.put("endspikes",       new ToggleSpec("structure_protection.end_spikes.enabled", true));
+        m.put("endcities",       new ToggleSpec("structure_protection.end_cities.enabled", true));
         m.put("locate",          new ToggleSpec("structure_protection.spoof_locate_command.enabled", true));
-        m.put("eyeofender",      new ToggleSpec("eye_of_ender_protection.enabled", false));
+        m.put("eyeofender",      new ToggleSpec("eye_of_ender_protection.enabled", true));
         m.put("integrity",       new ToggleSpec("seed_integrity_monitor.enabled", true));
         m.put("slime",           new ToggleSpec("slime_chunk_obfuscation.enabled", false));
         m.put("recon",           new ToggleSpec("structure_recon_monitor.enabled", true));
-        m.put("treasuremap",     new ToggleSpec("treasure_map_protection.enabled", false));
+        m.put("treasuremap",     new ToggleSpec("treasure_map_protection.enabled", true));
         m.put("mapcomponents",   new ToggleSpec("treasure_map_protection.scrub_item_components", true));
         m.put("merchantmaps",    new ToggleSpec("treasure_map_protection.scrub_merchant_offers", true));
         m.put("entitymaps",      new ToggleSpec("treasure_map_protection.scrub_entity_metadata", true));
         m.put("database",        new ToggleSpec("database.enabled", true));
         m.put("probing",         new ToggleSpec("command_probing_monitor.enabled", true));
         return Collections.unmodifiableMap(m);
+    }
+
+    public static Map<String, ToggleSpec> getToggleSpecs() {
+        return TOGGLE_SPECS;
     }
 
     private final AntiSeedCrackerPlugin plugin;
@@ -144,7 +148,11 @@ public final class AdminCommand implements CommandExecutor, TabCompleter {
 
     private void runIfPermitted(CommandSender sender, String permission, Runnable action) {
         if (!sender.hasPermission(permission)) {
-            sender.sendMessage(msg(Component.text("No permission.", NamedTextColor.RED)));
+            if (sender instanceof Player && plugin.getPluginConfig().isStealthMode()) {
+                sender.sendMessage(Component.translatable("command.unknown.command", NamedTextColor.RED));
+            } else {
+                sender.sendMessage(msg(Component.text("No permission.", NamedTextColor.RED)));
+            }
             return;
         }
         action.run();
@@ -248,33 +256,43 @@ public final class AdminCommand implements CommandExecutor, TabCompleter {
             return;
         }
 
-        VerificationReport verification = ProtectionVerifier.verifyLive(plugin);
-        ReportSnapshot snapshot = DiagnosticReportGenerator.captureSnapshot(plugin, verification);
-        Path reportsDir = plugin.getDataFolder().toPath().resolve("reports");
+        try {
+            VerificationReport verification = ProtectionVerifier.verifyLive(plugin);
+            ReportSnapshot baseSnapshot = DiagnosticReportGenerator.captureSnapshot(plugin, verification);
+            DatabaseManager db = plugin.getDatabaseManager();
+            Path reportsDir = plugin.getDataFolder().toPath().resolve("reports");
 
-        sender.sendMessage(msg(Component.text("Generating sanitized HTML + JSON report...", NamedTextColor.YELLOW)));
-        FoliaSchedulerUtil.runAsync(plugin, () -> {
-            try {
-                GeneratedBundle bundle = DiagnosticReportGenerator.writeBundle(reportsDir, snapshot);
-                Runnable reply = () -> {
-                    sender.sendMessage(msg(Component.text("Sanitized GitHub report generated (ID: "
-                            + bundle.reportId() + "):", NamedTextColor.GREEN)));
-                    sender.sendMessage(Component.text("  JSON: ", NamedTextColor.GRAY)
-                            .append(Component.text(bundle.relativeJsonPath() + " (" + bundle.jsonBytes() + " B)", NamedTextColor.WHITE)));
-                    sender.sendMessage(Component.text("  HTML: ", NamedTextColor.GRAY)
-                            .append(Component.text(bundle.relativeHtmlPath() + " (" + bundle.htmlBytes() + " B)", NamedTextColor.WHITE)));
-                    sender.sendMessage(msg(Component.text(
-                            "Seeds, secret.key, IPs, paths, player PII, and raw logs are excluded. Review before posting publicly.",
-                            NamedTextColor.GRAY)));
-                };
-                deliverToSender(sender, reply);
-            } catch (Exception e) {
-                deliverToSender(sender, () -> sender.sendMessage(msg(Component.text(
-                        "Report generation failed: " + e.getMessage(), NamedTextColor.RED))));
-            } finally {
-                gen.releaseSlot();
-            }
-        });
+            sender.sendMessage(msg(Component.text("Generating sanitized HTML + JSON report...", NamedTextColor.YELLOW)));
+            FoliaSchedulerUtil.runAsync(plugin, () -> {
+                try {
+                    ReportSnapshot enriched = DiagnosticReportGenerator.enrichWithDatabaseStats(baseSnapshot, db);
+                    GeneratedBundle bundle = DiagnosticReportGenerator.writeBundle(reportsDir, enriched);
+                    Runnable reply = () -> {
+                        sender.sendMessage(msg(Component.text("Sanitized GitHub report generated (ID: "
+                                + bundle.reportId() + "):", NamedTextColor.GREEN)));
+                        sender.sendMessage(Component.text("  JSON: ", NamedTextColor.GRAY)
+                                .append(Component.text(bundle.relativeJsonPath() + " (" + bundle.jsonBytes() + " B)", NamedTextColor.WHITE)));
+                        sender.sendMessage(Component.text("  HTML: ", NamedTextColor.GRAY)
+                                .append(Component.text(bundle.relativeHtmlPath() + " (" + bundle.htmlBytes() + " B)", NamedTextColor.WHITE)));
+                        sender.sendMessage(msg(Component.text(
+                                "Seeds, secret.key, IPs, paths, player PII, and raw logs are excluded. Review before posting publicly.",
+                                NamedTextColor.GRAY)));
+                    };
+                    deliverToSender(sender, reply);
+                } catch (Exception e) {
+                    plugin.getLogger().warning("[AntiSeedCracker] Report generation failed: " + e.getMessage());
+                    deliverToSender(sender, () -> sender.sendMessage(msg(Component.text(
+                            "Report generation failed. Check server console for details.", NamedTextColor.RED))));
+                } finally {
+                    gen.releaseSlot();
+                }
+            });
+        } catch (Throwable t) {
+            gen.releaseSlot();
+            plugin.getLogger().warning("[AntiSeedCracker] Could not start report generation: " + t.getMessage());
+            sender.sendMessage(msg(Component.text(
+                    "Report generation failed to start. Check server console for details.", NamedTextColor.RED)));
+        }
     }
 
     private void handleInspect(CommandSender sender, String[] args) {
@@ -603,7 +621,9 @@ public final class AdminCommand implements CommandExecutor, TabCompleter {
                     .append(Component.text(String.valueOf(newValue),
                             newValue ? NamedTextColor.GREEN : NamedTextColor.RED))));
         } catch (Exception e) {
-            sender.sendMessage(msg(Component.text("Reload failed: " + e.getMessage(), NamedTextColor.RED)));
+            plugin.getLogger().warning("[AntiSeedCracker] Toggle reload failed: " + e.getMessage());
+            sender.sendMessage(msg(Component.text(
+                    "config.yml was updated, but live reload failed. Check server console.", NamedTextColor.RED)));
         }
     }
 
@@ -652,8 +672,8 @@ public final class AdminCommand implements CommandExecutor, TabCompleter {
             sender.sendMessage(msg(Component.text("No events recorded yet.", NamedTextColor.GRAY)));
         } else {
             for (Map.Entry<String, Long> e : stats.entrySet()) {
-                String label = e.getKey().replace('_', ' ').toLowerCase(Locale.ROOT);
-                label = Character.toUpperCase(label.charAt(0)) + label.substring(1);
+                String label = e.getKey().replace('_', ' ').trim().toLowerCase(Locale.ROOT);
+                label = label.isEmpty() ? "Unknown" : Character.toUpperCase(label.charAt(0)) + label.substring(1);
                 sender.sendMessage(Component.text("  ", NamedTextColor.DARK_GRAY)
                         .append(Component.text(label + ": ", NamedTextColor.GRAY))
                         .append(Component.text(String.valueOf(e.getValue()), NamedTextColor.WHITE)));

@@ -1,3 +1,27 @@
+# Changelog
+
+## [6.3.0] - 2026-12-29
+
+### Security & Stealth
+- Replaced per-session `(0,0)`-clustered random strongholds and `mod 16`-quantized `/locate` caches in `SeedManager` and `EyeOfEnderProtector` with a stateless HMAC-SHA256 macro-cell lattice. Coordinates stay uniform across `x mod 16` / `z mod 16`, persist across relogs and restarts, fold inward near the world border, and stay within thin custom world height bounds.
+- Tightened `/locate` parsing and validation in `PlayerSessionListener`: bare commands (`/locate`, `/locate structure`), uppercase resource locations, and unregistered structures/biomes/POIs/tags now fall through to vanilla error handling. Spoofed replies use vanilla `Component.translatable("commands.locate.<kind>.success")` with clickable `[x, ~, z]` teleport suggestions and distinct per-target keys.
+- Anchored `MapSeedInterceptor.fakeWorldCoord` to the original marker's 4096-block macro-cell with identity avoidance, non-finite/null guards, and preserved prior listeners' `markForReEncode` state in exception handlers.
+- Fixed Brigadier parser bypasses in `CommandUtil` for mid-token quotes and unclosed brackets in score holder names (such as `a'b` or `a[b`), and unified multi-colon/whitespace root normalization across `CommandProtectionListener` tab completion.
+
+### Reliability, Concurrency & Folia
+- Fixed `EndSpikeProtector` triggering a pillar re-shuffle on a single End crystal placement (now waits for an active dragon respawn phase with a 10-second grace window), added `isChunkLoaded` guards around cross-chunk edits, connected rebuilt iron-bar cages with block physics, and measured pillar radius along all four cardinal directions.
+- Hardened lifecycle concurrency in `AntiSeedCrackerPlugin`, `SeedIntegrityTask`, and `FoliaSchedulerUtil`: made listener references `volatile`, synchronized `onDisable()` with `reloadLock`, tracked pending closing databases so shutdown never cancels an active drain, added Spigot scheduler cancellation fallback, and clamped async repeating delays to `>= 1ms`.
+- Switched `DatabaseManager` shutdown to a timed poll loop so `close()` never calls `Thread#interrupt()` on in-flight NIO writes, protected today's active log file during `pruneOldEvents`, moved UTC date formatting off Netty threads onto the writer thread, and recreated missing `logs/` directories on write.
+- Fixed `ConfigMigrator` so malformed YAML in `config.yml` logs a warning and aborts instead of overwriting user config with factory defaults.
+- Hardened `AdminCommand`, `DiagnosticReportGenerator`, and `ProtectionVerifier`: synced `TOGGLE_SPECS` defaults with `config.yml`, moved report DB stats scanning off region threads, guaranteed `/asc report` slot release on pre-async errors, cleaned up orphan `.json` files on `.html` write failure, merged colliding sanitized stat keys, stripped BiDi marks, upgraded `probeEnchantmentRng` to a 3-sample check, and evicted the sentinel probe UUID in `probeHashedSeed`.
+- Guarded `StructureReconMonitor` against `NaN`/infinity poisoning, timestamp/coordinate subtraction overflow, disabled-monitor teleport events, and concurrent snapshot races; added a re-entrancy guard to `AntiSeedCrackerService.verifyProtections()` and a null-server guard to `AntiSeedCrackerAPI.getService()`.
+- Added pre-release SemVer comparison, URL path encoding, and non-array JSON safety to `UpdateChecker`, plus Windows backslash normalization for zipped datapacks in `WorldConfigAuditor`.
+
+### Build, Docs & License
+- Switched the repository license from MIT to `GPL-3.0-only` (GNU General Public License v3.0 only, no later editions) to match Modrinth and shaded `packetevents-spigot:2.15.1`, added `<licenses>` and `<developers>` metadata to `pom.xml`, and packaged `META-INF/LICENSE` inside the JAR.
+- Relocated `net.kyori.adventure.nbt` inside the shaded JAR, excluded compile-only `org.jspecify:jspecify`, and added `ManifestResourceTransformer` for clean JAR manifest metadata.
+- Fixed broken `.github/workflows/ci.yml` links to `build.yml`, updated `SECURITY.md` and `CONTRIBUTING.md`, and added `StealthAntiOracleTest`, `ConfigDocConsistencyTest`, and `AuditRegressionTest`.
+
 ## [6.2.1] - 2026-12-27
 
 ### Runtime Polish & Server-Admin UX
@@ -102,8 +126,6 @@
 - **Folia-Safe `reload()`**: Synchronized `reload()` with `reloadLock`, moved `DatabaseManager.close()` off the region thread onto async execution, and preserved active `EnchantmentPacketInterceptor` container state across reloads.
 - **Memory & Lifecycle Hardening**: Added `PlayerKickEvent` cleanup, purged unloaded worlds from `StructureReconMonitor.visitedStructures`, replaced wholesale `.clear()` cliffs with bounded 25% partial eviction, and scoped fake `/locate` caches by world UUID.
 - **Config & Debuggability**: Bumped `config_version` to `6`, preserved YAML comments on migrated keys, switched `ConfigMigrator` to `Files.createTempFile`, and enabled `lines,source` debug symbols in `pom.xml`.
-
-# Changelog
 
 ## 5.3.0 - 2026-12-27
 

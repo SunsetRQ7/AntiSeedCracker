@@ -122,7 +122,7 @@ public final class CommandProtectionListener implements Listener {
         String buffer = event.getBuffer();
         if (buffer != null && !buffer.isBlank()) {
             String trimmed = buffer.trim();
-            int firstSpace = trimmed.indexOf(' ');
+            int firstSpace = CommandUtil.indexOfWhitespace(trimmed);
             String rootToken = firstSpace >= 0 ? trimmed.substring(0, firstSpace) : trimmed;
             List<String> extra = cfg.getExtraBlockedCommands();
             if ((hideSeed && (isBlockedLabel(rootToken, extra) || isBlocked(trimmed)))
@@ -162,7 +162,7 @@ public final class CommandProtectionListener implements Listener {
         String buffer = event.getBuffer();
         if (buffer != null && !buffer.isBlank()) {
             String trimmed = buffer.trim();
-            int firstSpace = trimmed.indexOf(' ');
+            int firstSpace = CommandUtil.indexOfWhitespace(trimmed);
             String rootToken = firstSpace >= 0 ? trimmed.substring(0, firstSpace) : trimmed;
             if ((hideSeed && (isBlockedLabel(rootToken, extra) || isBlocked(trimmed)))
                     || (hideAdmin && isAdminCommandLabel(rootToken))) {
@@ -186,18 +186,12 @@ public final class CommandProtectionListener implements Listener {
     }
 
     private static boolean isAdminCommandLabel(String label) {
-        String lower = label.toLowerCase(Locale.ROOT);
-        if (lower.startsWith("/")) lower = lower.substring(1);
-        int colon = lower.indexOf(':');
-        if (colon >= 0) lower = lower.substring(colon + 1);
+        String lower = CommandUtil.normalizeRoot(label);
         return lower.equals("asc") || lower.equals("antiseedcracker");
     }
 
     private static boolean isBlockedLabel(String label, List<String> extra) {
-        String lower = label.toLowerCase(Locale.ROOT);
-        if (lower.startsWith("/")) lower = lower.substring(1);
-        int colon = lower.indexOf(':');
-        if (colon >= 0) lower = lower.substring(colon + 1);
+        String lower = CommandUtil.normalizeRoot(label);
         return lower.equals("seed")
                 || lower.equals("getseed")
                 || lower.equals("worldseed")
@@ -272,5 +266,6 @@ public final class CommandProtectionListener implements Listener {
 
     public void unregister() {
         HandlerList.unregisterAll(this);
+        probingTimestamps.clear();
     }
 }

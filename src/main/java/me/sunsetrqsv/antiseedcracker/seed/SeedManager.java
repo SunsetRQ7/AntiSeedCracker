@@ -1,5 +1,6 @@
 package me.sunsetrqsv.antiseedcracker.seed;
 
+import org.bukkit.Location;
 import org.bukkit.entity.Player;
 
 import javax.crypto.Mac;
@@ -14,7 +15,6 @@ import java.nio.file.attribute.PosixFilePermission;
 import java.security.GeneralSecurityException;
 import java.security.SecureRandom;
 import java.util.EnumSet;
-import java.util.Iterator;
 import java.util.Locale;
 import java.util.Set;
 import java.util.UUID;
@@ -30,12 +30,14 @@ import java.util.logging.Logger;
  *       the exact same fake {@code hashedSeed}, matching vanilla dimension parity.</li>
  *   <li>Independent Multiverse worlds ({@code resource}, {@code skyblock}) receive distinct
  *       restart-stable fake {@code hashedSeed} values, defeating multi-world fingerprinting.</li>
+ *   <li>Fake stronghold and {@code /locate} coordinates are derived statelessly via a world-wide
+ *       HMAC-SHA256 macro-cell lattice (uniform block-level {@code mod 16}, zero {@code (0,0)}
+ *       clustering, persistent across relogs and server restarts, {@code O(1)} memory).</li>
  * </ul>
  * Hot Netty and region paths use lock-free map lookups and SplitMix64 / {@link ThreadLocalRandom}.
  */
 public final class SeedManager {
 
-    private static final int    MAX_CACHED_STRUCTURES_PER_PLAYER = 64;
     private static final int    MAX_CACHED_WORLD_GROUPS          = 256;
     private static final int    SECRET_KEY_BYTES                 = 32;
     private static final String SECRET_KEY_FILENAME              = "secret.key";
@@ -43,8 +45,6 @@ public final class SeedManager {
 
     private final ConcurrentHashMap<UUID, Long> playerSeeds = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<UUID, long[]> fakeStrongholds = new ConcurrentHashMap<>();
-    private final ConcurrentHashMap<UUID, ConcurrentHashMap<String, int[]>> fakeStructureLocations =
-            new ConcurrentHashMap<>();
     private final ConcurrentHashMap<String, Long> groupStealthSeeds = new ConcurrentHashMap<>();
 
     private final byte[] secretKey;
@@ -72,11 +72,29 @@ public final class SeedManager {
                 if (existing.length == SECRET_KEY_BYTES) {
                     return existing;
                 }
+                if (logger != null) {
+                    logger.warning("[AntiSeedCracker] " + SECRET_KEY_FILENAME
+                            + " had unexpected length (" + existing.length + " bytes); regenerating atomically.");
+                }
             }
             Files.createDirectories(dataFolder.toPath());
             byte[] fresh = generateSecretBytes();
-            Files.write(keyPath, fresh);
-            restrictPermissions(keyPath);
+            Path tmp = Files.createTempFile(dataFolder.toPath(), "secret-", ".key.tmp");
+            try {
+                Files.write(tmp, fresh);
+                restrictPermissions(tmp);
+                try {
+                    Files.move(tmp, keyPath,
+                            java.nio.file.StandardCopyOption.REPLACE_EXISTING,
+                            java.nio.file.StandardCopyOption.ATOMIC_MOVE);
+                } catch (IOException atomicUnsupported) {
+                    Files.move(tmp, keyPath, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+                }
+                restrictPermissions(keyPath);
+            } catch (IOException moveErr) {
+                Files.deleteIfExists(tmp);
+                throw moveErr;
+            }
             return fresh;
         } catch (IOException e) {
             if (logger != null) {
@@ -104,15 +122,19 @@ public final class SeedManager {
         return bytes;
     }
 
-    private static long deriveLong(byte[] key, String label) {
+    private static byte[] deriveDigest(byte[] key, String label) {
         try {
             Mac mac = Mac.getInstance(HMAC_ALGORITHM);
             mac.init(new SecretKeySpec(key, HMAC_ALGORITHM));
-            byte[] digest = mac.doFinal(label.getBytes(StandardCharsets.UTF_8));
-            return ByteBuffer.wrap(digest, 0, Long.BYTES).getLong();
+            return mac.doFinal(label.getBytes(StandardCharsets.UTF_8));
         } catch (GeneralSecurityException e) {
             throw new IllegalStateException("HMAC-SHA256 unavailable on JVM", e);
         }
+    }
+
+    private static long deriveLong(byte[] key, String label) {
+        byte[] digest = deriveDigest(key, label);
+        return ByteBuffer.wrap(digest, 0, Long.BYTES).getLong();
     }
 
     /**
@@ -193,7 +215,6 @@ public final class SeedManager {
         if (uuid == null) return;
         playerSeeds.remove(uuid);
         fakeStrongholds.remove(uuid);
-        fakeStructureLocations.remove(uuid);
     }
 
     /**
@@ -204,17 +225,150 @@ public final class SeedManager {
         if (onlineUuids == null) return;
         playerSeeds.keySet().removeIf(uid -> !onlineUuids.contains(uid));
         fakeStrongholds.keySet().removeIf(uid -> !onlineUuids.contains(uid));
-        fakeStructureLocations.keySet().removeIf(uid -> !onlineUuids.contains(uid));
+    }
+
+    /**
+     * Stateless, restart- and relog-stable HMAC-SHA256 fake stronghold derivation on a world-wide
+     * macro-cell lattice. Eliminates {@code (0,0)} clustering, mod-16 quantization, and relog
+     * coordinate mutation while using {@code O(1)} memory.
+     *
+     * @return {@code int[]{x, y, z}}
+     */
+    public int[] deriveDeterministicFakeStronghold(UUID worldUid, int originX, int originZ,
+                                                   int worldMinY, int worldMaxY,
+                                                   int minDist, int maxDist) {
+        int safeMin = (int) Math.max(64L, Math.min(29_999_983L, (long) minDist));
+        int safeMax = (int) Math.max((long) safeMin + 1L, Math.min(29_999_984L, (long) maxDist));
+        int cellSize = Math.max(1024, safeMax);
+        long baseCellX = Math.floorDiv((long) originX, cellSize);
+        long baseCellZ = Math.floorDiv((long) originZ, cellSize);
+        String worldKey = worldUid != null ? worldUid.toString() : "default";
+
+        int worldSpan = Math.max(1, worldMaxY - worldMinY);
+        int minY = worldSpan <= 16 ? worldMinY : worldMinY + 8;
+        int upperBound = worldSpan <= 16 ? worldMaxY : worldMaxY - 8;
+        int maxY = Math.max(minY + 1, Math.min(upperBound, minY + 72));
+        int yRange = Math.max(1, maxY - minY);
+        double minAvoidDistSq = Math.pow(Math.max(32.0, safeMin * 0.25), 2.0);
+
+        int[] best = null;
+        double bestDistSq = Double.MAX_VALUE;
+
+        for (int dx = -1; dx <= 1; dx++) {
+            for (int dz = -1; dz <= 1; dz++) {
+                long cx = baseCellX + dx;
+                long cz = baseCellZ + dz;
+                int[] cand = deriveCellPoint3D("fake-stronghold-v1", worldKey, cx, cz, cellSize, minY, yRange);
+                double ddx = cand[0] - (double) originX;
+                double ddz = cand[2] - (double) originZ;
+                double distSq = ddx * ddx + ddz * ddz;
+                if (distSq >= minAvoidDistSq && distSq < bestDistSq) {
+                    bestDistSq = distSq;
+                    best = cand;
+                }
+            }
+        }
+        if (best != null) {
+            return best;
+        }
+        return deriveCellPoint3D("fake-stronghold-v1", worldKey, baseCellX + 2, baseCellZ, cellSize, minY, yRange);
+    }
+
+    /**
+     * Stateless, restart- and relog-stable HMAC-SHA256 fake structure/biome/poi coordinate
+     * derivation for {@code /locate}. Produces uniform block-level {@code (x, z)} coordinates
+     * (no {@code mod 16} quantization) across the entire world with {@code O(1)} memory.
+     *
+     * @return {@code int[]{x, z}}
+     */
+    public int[] deriveDeterministicFakeStructure(UUID worldUid, String structureKey,
+                                                  int originX, int originZ,
+                                                  int minOffset, int maxOffset) {
+        int safeMin = (int) Math.max(32L, Math.min(29_999_983L, (long) minOffset));
+        int safeMax = (int) Math.max((long) safeMin + 1L, Math.min(29_999_984L, (long) maxOffset));
+        int cellSize = Math.max(512, safeMax);
+        long baseCellX = Math.floorDiv((long) originX, cellSize);
+        long baseCellZ = Math.floorDiv((long) originZ, cellSize);
+        String worldKey = worldUid != null ? worldUid.toString() : "default";
+        String normKey = structureKey != null ? structureKey.toLowerCase(Locale.ROOT) : "stronghold";
+        String domain = "fake-locate-v1:" + normKey;
+
+        double minAvoidDistSq = Math.pow(Math.max(24.0, safeMin * 0.25), 2.0);
+        int[] best = null;
+        double bestDistSq = Double.MAX_VALUE;
+
+        for (int dx = -1; dx <= 1; dx++) {
+            for (int dz = -1; dz <= 1; dz++) {
+                long cx = baseCellX + dx;
+                long cz = baseCellZ + dz;
+                int[] cand = deriveCellPoint2D(domain, worldKey, cx, cz, cellSize);
+                double ddx = cand[0] - (double) originX;
+                double ddz = cand[1] - (double) originZ;
+                double distSq = ddx * ddx + ddz * ddz;
+                if (distSq >= minAvoidDistSq && distSq < bestDistSq) {
+                    bestDistSq = distSq;
+                    best = cand;
+                }
+            }
+        }
+        if (best != null) {
+            return best;
+        }
+        return deriveCellPoint2D(domain, worldKey, baseCellX + 2, baseCellZ, cellSize);
+    }
+
+    private int[] deriveCellPoint3D(String domain, String worldKey, long cellX, long cellZ,
+                                    int cellSize, int minY, int yRange) {
+        byte[] digest = deriveDigest(secretKey, domain + ":" + worldKey + ":" + cellX + ":" + cellZ);
+        ByteBuffer buf = ByteBuffer.wrap(digest);
+        long r1 = buf.getLong();
+        long r2 = buf.getLong();
+        long r3 = buf.getLong();
+        int ox = Math.floorMod(r1, cellSize);
+        int oz = Math.floorMod(r2, cellSize);
+        int oy = minY + Math.floorMod(r3, Math.max(1, yRange));
+        long x = cellX * (long) cellSize + ox;
+        long z = cellZ * (long) cellSize + oz;
+        return new int[]{clampWorldCoord(x), oy, clampWorldCoord(z)};
+    }
+
+    private int[] deriveCellPoint2D(String domain, String worldKey, long cellX, long cellZ, int cellSize) {
+        byte[] digest = deriveDigest(secretKey, domain + ":" + worldKey + ":" + cellX + ":" + cellZ);
+        ByteBuffer buf = ByteBuffer.wrap(digest);
+        long r1 = buf.getLong();
+        long r2 = buf.getLong();
+        int ox = Math.floorMod(r1, cellSize);
+        int oz = Math.floorMod(r2, cellSize);
+        long x = cellX * (long) cellSize + ox;
+        long z = cellZ * (long) cellSize + oz;
+        return new int[]{clampWorldCoord(x), clampWorldCoord(z)};
+    }
+
+    private static int clampWorldCoord(long v) {
+        // Fold out-of-bounds macro-cell coordinates inward instead of clamping to exact +-29,999,984 (0 mod 16).
+        final long limit = 29_999_983L;
+        if (v > limit) {
+            long over = (v - limit) % (2 * limit);
+            return (int) (limit - over);
+        }
+        if (v < -limit) {
+            long over = (-limit - v) % (2 * limit);
+            return (int) (-limit + over);
+        }
+        return (int) v;
     }
 
     public int[] assignFakeStronghold(Player player, int minDist, int maxDist) {
-        return assignFakeStrongholdAround(
-                player.getUniqueId(),
-                0, 0,
+        Location loc = player.getLocation();
+        int[] xyz = deriveDeterministicFakeStronghold(
+                player.getWorld().getUID(),
+                loc.getBlockX(), loc.getBlockZ(),
                 player.getWorld().getMinHeight(),
                 player.getWorld().getMaxHeight(),
                 minDist, maxDist
         );
+        fakeStrongholds.put(player.getUniqueId(), new long[]{xyz[0], xyz[1], xyz[2]});
+        return new int[]{xyz[0], xyz[2]};
     }
 
     public int[] assignFakeStrongholdAround(UUID uuid, int originX, int originZ,
@@ -226,9 +380,11 @@ public final class SeedManager {
         int x = originX + (int) Math.round(Math.cos(angle) * dist);
         int z = originZ + (int) Math.round(Math.sin(angle) * dist);
 
-        int minY = worldMinY + 8;
-        int maxY = Math.max(minY + 1, Math.min(worldMaxY - 8, minY + 72));
-        int y = minY + tlr.nextInt(maxY - minY);
+        int worldSpan = Math.max(1, worldMaxY - worldMinY);
+        int minY = worldSpan <= 16 ? worldMinY : worldMinY + 8;
+        int upperBound = worldSpan <= 16 ? worldMaxY : worldMaxY - 8;
+        int maxY = Math.max(minY + 1, Math.min(upperBound, minY + 72));
+        int y = minY + tlr.nextInt(Math.max(1, maxY - minY));
 
         if (uuid != null) {
             fakeStrongholds.put(uuid, new long[]{x, y, z});
@@ -254,27 +410,15 @@ public final class SeedManager {
 
     public int[] getOrAssignFakeStructureLocation(Player player, String structureKey,
                                                   int minOffset, int maxOffset) {
-        String scopedKey = player.getWorld().getUID() + ":" + structureKey;
-        ConcurrentHashMap<String, int[]> perPlayer = fakeStructureLocations
-                .computeIfAbsent(player.getUniqueId(), k -> new ConcurrentHashMap<>());
-        if (perPlayer.size() >= MAX_CACHED_STRUCTURES_PER_PLAYER && !perPlayer.containsKey(scopedKey)) {
-            int toEvict = MAX_CACHED_STRUCTURES_PER_PLAYER / 4;
-            Iterator<String> it = perPlayer.keySet().iterator();
-            while (toEvict-- > 0 && it.hasNext()) {
-                it.next();
-                it.remove();
-            }
-        }
-        return perPlayer.computeIfAbsent(scopedKey, k -> {
-            ThreadLocalRandom tlr = ThreadLocalRandom.current();
-            double angle = tlr.nextDouble() * 2.0 * Math.PI;
-            int dist = minOffset + tlr.nextInt(Math.max(1, maxOffset - minOffset + 1));
-            int baseX = (int) player.getLocation().getX();
-            int baseZ = (int) player.getLocation().getZ();
-            int x = ((baseX + (int) Math.round(Math.cos(angle) * dist)) >> 4) << 4;
-            int z = ((baseZ + (int) Math.round(Math.sin(angle) * dist)) >> 4) << 4;
-            return new int[]{x, z};
-        });
+        Location loc = player.getLocation();
+        return deriveDeterministicFakeStructure(
+                player.getWorld().getUID(),
+                structureKey,
+                loc.getBlockX(),
+                loc.getBlockZ(),
+                minOffset,
+                maxOffset
+        );
     }
 
     public int trackedCount() {

@@ -10,7 +10,6 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
 import java.time.LocalDate;
-import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
@@ -23,6 +22,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.TimeUnit;
 import java.util.logging.Logger;
 import java.util.stream.Collectors;
 
@@ -31,7 +31,7 @@ public final class DatabaseManager {
     private static final DateTimeFormatter DATE_FMT  = DateTimeFormatter.ISO_LOCAL_DATE;
     private static final String            SEP       = "\t";
     private static final int               QUEUE_CAP = 4_000;
-    private static final Runnable          SHUTDOWN_WAKEUP = () -> {};
+    private static final long              POLL_TIMEOUT_MS = 250L;
 
     public record AuditRecord(long timestampMs, String eventType, String playerName,
                               String worldName, String detail) {}
@@ -41,11 +41,13 @@ public final class DatabaseManager {
 
     private final LinkedBlockingQueue<Runnable> writeQueue = new LinkedBlockingQueue<>(QUEUE_CAP);
 
-    private Thread           writerThread;
+    private volatile Thread  writerThread;
     private volatile boolean running = false;
 
     private BufferedWriter currentWriter;
     private String         currentWriterDate;
+    private long           cachedEpochDay = Long.MIN_VALUE;
+    private String         cachedDateStr;
 
     public DatabaseManager(File dataFolder, Logger log) {
         this.logDir = dataFolder.toPath().resolve("logs");
@@ -63,11 +65,8 @@ public final class DatabaseManager {
         Thread t = writerThread;
         writerThread = null;
         if (t != null) {
-            // Wake the writer cleanly via poison pill so in-flight FileChannel NIO writes are not
-            // aborted with ClosedByInterruptException; fall back to interrupt only if the queue is full.
-            if (!writeQueue.offer(SHUTDOWN_WAKEUP)) {
-                t.interrupt();
-            }
+            // Writer polls with a short timeout and checks running/isEmpty, so shutdown never needs
+            // Thread#interrupt() and cannot abort in-flight FileChannel NIO writes.
             try {
                 t.join(5_000);
             } catch (InterruptedException e) {
@@ -83,9 +82,8 @@ public final class DatabaseManager {
                          String detail) {
         if (!running) return;
         final long ts = System.currentTimeMillis();
-        final String date = LocalDate.now(ZoneOffset.UTC).format(DATE_FMT);
         boolean offered = writeQueue.offer(
-                () -> doAppend(type, playerUuid, playerName, worldName, detail, ts, date));
+                () -> doAppend(type, playerUuid, playerName, worldName, detail, ts));
         if (!offered) {
             log.fine("[ASC-Log] Write queue full - event dropped: " + type);
         }
@@ -101,8 +99,11 @@ public final class DatabaseManager {
                         if (line.isBlank()) continue;
                         int first  = line.indexOf(SEP);
                         int second = first >= 0 ? line.indexOf(SEP, first + 1) : -1;
-                        if (first >= 0 && second > first) {
-                            counts.merge(line.substring(first + 1, second), 1L, Long::sum);
+                        if (first >= 0 && second > first + 1) {
+                            String key = line.substring(first + 1, second).trim();
+                            if (!key.isEmpty()) {
+                                counts.merge(key, 1L, Long::sum);
+                            }
                         }
                     }
                 } catch (IOException ignored) { }
@@ -167,10 +168,20 @@ public final class DatabaseManager {
     }
 
     public int pruneOldEvents(int maxAgeDays) {
-        long cutoffMs = System.currentTimeMillis() - ((long) maxAgeDays * 86_400_000L);
+        if (maxAgeDays < 1) {
+            return 0;
+        }
+        long now = System.currentTimeMillis();
+        long cutoffMs = now - ((long) maxAgeDays * 86_400_000L);
+        String activeTodayFile = "events-"
+                + LocalDate.ofEpochDay(Math.floorDiv(now, 86_400_000L)).format(DATE_FMT)
+                + ".log";
         int removed = 0;
         try (DirectoryStream<Path> ds = Files.newDirectoryStream(logDir, "events-*.log")) {
             for (Path file : ds) {
+                if (activeTodayFile.equals(file.getFileName().toString())) {
+                    continue;
+                }
                 try {
                     if (Files.getLastModifiedTime(file).toMillis() < cutoffMs) {
                         Files.deleteIfExists(file);
@@ -193,7 +204,10 @@ public final class DatabaseManager {
             try {
                 while (running || !writeQueue.isEmpty()) {
                     try {
-                        Runnable task = writeQueue.take();
+                        Runnable task = writeQueue.poll(POLL_TIMEOUT_MS, TimeUnit.MILLISECONDS);
+                        if (task == null) {
+                            continue;
+                        }
                         task.run();
                         Runnable next;
                         while ((next = writeQueue.poll()) != null) {
@@ -220,9 +234,19 @@ public final class DatabaseManager {
         writerThread.start();
     }
 
+    private String resolveUtcDate(long ts) {
+        long epochDay = Math.floorDiv(ts, 86_400_000L);
+        if (epochDay != cachedEpochDay || cachedDateStr == null) {
+            cachedEpochDay = epochDay;
+            cachedDateStr = LocalDate.ofEpochDay(epochDay).format(DATE_FMT);
+        }
+        return cachedDateStr;
+    }
+
     private void doAppend(EventType type,
                           String uuid, String name, String world, String detail,
-                          long ts, String date) {
+                          long ts) {
+        String date = resolveUtcDate(ts);
         String line = ts              + SEP
                 + type.name()         + SEP
                 + sanitise(uuid)      + SEP
@@ -232,6 +256,7 @@ public final class DatabaseManager {
         try {
             if (currentWriter == null || !date.equals(currentWriterDate)) {
                 closeCurrentWriter();
+                Files.createDirectories(logDir);
                 Path file = logDir.resolve("events-" + date + ".log");
                 currentWriter = Files.newBufferedWriter(file, StandardCharsets.UTF_8,
                         StandardOpenOption.CREATE, StandardOpenOption.APPEND);

@@ -159,6 +159,7 @@ public final class StructureReconMonitor implements Listener {
 
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
     public void onTeleport(PlayerTeleportEvent event) {
+        if (!plugin.getPluginConfig().isStructureReconMonitorEnabled()) return;
         int graceSec = plugin.getPluginConfig().getStructureReconTeleportGraceSeconds();
         if (graceSec <= 0) return;
 
@@ -349,7 +350,7 @@ public final class StructureReconMonitor implements Listener {
         }
         if (fallbackName != null && !fallbackName.isBlank()) {
             for (PlayerInspectSnapshot snap : latestSnapshots.values()) {
-                if (snap.playerName().equalsIgnoreCase(fallbackName)) {
+                if (snap.playerName() != null && snap.playerName().equalsIgnoreCase(fallbackName)) {
                     return snap;
                 }
             }
@@ -426,7 +427,8 @@ public final class StructureReconMonitor implements Listener {
         double headingEntropyNorm = computeNormalizedHeadingEntropy(coords);
         double kKin = clamp01(0.50 * (1.0 - straightness) + 0.50 * headingEntropyNorm);
 
-        double spanMinutes = Math.max((maxTs - minTs) / 60_000.0, 1.0);
+        double spanMs = Math.max(0.0, (double) maxTs - (double) minTs);
+        double spanMinutes = Math.max(spanMs / 60_000.0, 1.0);
         double ratePerMin = n / spanMinutes;
         double phiLambda = clamp01((ratePerMin - 0.10) / 0.40);
 
@@ -460,16 +462,19 @@ public final class StructureReconMonitor implements Listener {
     }
 
     private static double clamp01(double v) {
+        if (!Double.isFinite(v)) return 0.0;
         return Math.max(0.0, Math.min(1.0, v));
     }
 
     private static <T> void evictQuarter(Set<T> set, int count) {
-        Iterator<T> it = set.iterator();
-        int removed = 0;
-        while (removed < count && it.hasNext()) {
-            it.next();
-            it.remove();
-            removed++;
+        synchronized (set) {
+            Iterator<T> it = set.iterator();
+            int removed = 0;
+            while (removed < count && it.hasNext()) {
+                it.next();
+                it.remove();
+                removed++;
+            }
         }
     }
 
@@ -563,14 +568,14 @@ public final class StructureReconMonitor implements Listener {
         if (coords == null || coords.size() < 2) return 0.0;
         double totalDist = 0.0;
         for (int i = 1; i < coords.size(); i++) {
-            double dx = coords.get(i)[0] - coords.get(i - 1)[0];
-            double dz = coords.get(i)[1] - coords.get(i - 1)[1];
+            double dx = (double) coords.get(i)[0] - coords.get(i - 1)[0];
+            double dz = (double) coords.get(i)[1] - coords.get(i - 1)[1];
             totalDist += Math.hypot(dx, dz);
         }
         if (totalDist < 1.0) return 0.0;
         int[] first = coords.get(0);
         int[] last = coords.get(coords.size() - 1);
-        double netDist = Math.hypot(last[0] - first[0], last[1] - first[1]);
+        double netDist = Math.hypot((double) last[0] - first[0], (double) last[1] - first[1]);
         return Math.min(1.0, netDist / totalDist);
     }
 
@@ -585,8 +590,8 @@ public final class StructureReconMonitor implements Listener {
         double sumDz = 0.0;
         List<double[]> steps = new ArrayList<>(coords.size() - 1);
         for (int i = 1; i < coords.size(); i++) {
-            double dx = coords.get(i)[0] - coords.get(i - 1)[0];
-            double dz = coords.get(i)[1] - coords.get(i - 1)[1];
+            double dx = (double) coords.get(i)[0] - coords.get(i - 1)[0];
+            double dz = (double) coords.get(i)[1] - coords.get(i - 1)[1];
             if (Math.hypot(dx, dz) >= 1.0) {
                 steps.add(new double[]{dx, dz});
                 sumDx += dx;
@@ -671,12 +676,9 @@ public final class StructureReconMonitor implements Listener {
         navDiscountCounts.remove(uuid);
         tpGraceCounts.remove(uuid);
         alertCounts.remove(uuid);
-        PlayerInspectSnapshot existing = latestSnapshots.get(uuid);
-        if (existing != null) {
-            latestSnapshots.put(uuid, new PlayerInspectSnapshot(
-                    existing.playerId(), existing.playerName(), System.currentTimeMillis(),
-                    existing.totalAlerts(), false, existing.evaluation()));
-        }
+        latestSnapshots.computeIfPresent(uuid, (id, existing) -> new PlayerInspectSnapshot(
+                existing.playerId(), existing.playerName(), System.currentTimeMillis(),
+                existing.totalAlerts(), false, existing.evaluation()));
     }
 
     public void forgetWorld(UUID worldUid) {

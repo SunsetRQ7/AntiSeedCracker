@@ -1,10 +1,10 @@
-# AntiSeedCracker Architecture (`v6.2.0`)
+# AntiSeedCracker Architecture (`v6.3.0`)
 
 AntiSeedCracker is a multi-layer, Folia-native, zero-friction seed and coordinate protection platform for Paper, Purpur, Folia, Leaf, and Canvas `26.1`–`26.4.1` running on **Java 25**.
 
 ## Design Principles
 
-1. **Zero Friction for Normal Survival Players**: Every default-enabled layer is invisible to normal gameplay. Gameplay-altering mitigations (Explorer Map Scrubber, End Spikes, End Cities, Eye of Ender redirection, Slime Chunk obfuscation) remain strictly opt-in (`false`).
+1. **Balanced Default Hardening with Instant Toggles**: Core stealth layers, Explorer Map Scrubber, End Spikes, End Cities, and Eye of Ender redirection are enabled by default (all individually toggleable via `/asc toggle <feature>`), while underground Slime Chunk suppression remains strictly opt-in (`false`).
 2. **Alert-Only Behavioral Detection**: Recon Intelligence 2.0 never auto-bans, kicks, or throttles players. Staff receive explainable telemetry via `/asc inspect <player>` and third-party plugins can intercept `ReconAlertEvent`.
 3. **Strict Thread Ownership (Paper, Folia, Netty)**: Netty packet interceptors never invoke Bukkit region-bound APIs (`player.getWorld()`, `player.getLocation()`, `chunk.getStructures()`). All cross-thread state uses immutable snapshots, `ConcurrentHashMap`, `LongAdder`, or `AtomicBoolean`.
 4. **Evidence Over Config Booleans**: `/asc verify` executes 8 non-destructive `<5ms` runtime probes against live module logic and reports honest states (`PASS`, `NATIVE`, `WARNING`, `FAIL`, `OPT-IN`, `UNVERIFIED`).
@@ -42,7 +42,7 @@ graph TD
 | `EnchantmentPacketInterceptor` | Netty I/O | `ConcurrentHashMap<UUID, Integer>` + `LongAdder` | Tracks `OPEN_WINDOW` / `WINDOW_PROPERTY` / `CLOSE_WINDOW` purely on outbound Netty pipeline; eliminates Bukkit-to-Netty TOCTOU races. |
 | `GlobalSoundCoordInterceptor` | Netty I/O (read) + Entity Region (write) | `ConcurrentHashMap<UUID, int[]>` + `LongAdder` | Entity listeners push `[x, y, z]` into cache; Netty threads read cached coordinates only. |
 | `StructureReconMonitor` | Entity Region (write) + Any Thread (`/asc inspect`) | `ConcurrentHashMap`, per-player `synchronized (history)`, bounded `latestSnapshots` (`128` cap, `15m` TTL) | Zero Bukkit entity/world references in snapshots; fires cancellable `ReconAlertEvent` synchronously on owning region thread. |
-| `DiagnosticReportGenerator` | Caller Thread (snapshot) + AsyncScheduler (disk I/O) | `AtomicBoolean` single-flight lock, `AtomicLong` cooldowns, immutable `ReportSnapshot` | Captures allowlist-only DTO on caller thread; performs atomic temp-file writes and symlink checks off-thread. |
+| `DiagnosticReportGenerator` | Caller Thread (in-memory snapshot) + AsyncScheduler (DB stats + disk I/O) | `AtomicBoolean` single-flight lock, `AtomicLong` cooldowns, immutable `ReportSnapshot` | Captures memory-only allowlist DTO on caller thread; enriches `DatabaseManager` stats and performs atomic temp-file writes off-thread. |
 | `WorldConfigAuditor` | AsyncScheduler | Immutable `AuditReport` record published via `volatile` field | Read-only filesystem scan of `server.properties`, `spigot.yml`, `config/paper-*.yml`, and `<world>/datapacks/`. |
 | `AntiSeedCrackerPlugin#reload()` | Command Thread | `synchronized (reloadLock)` | Serializes listener teardown/re-registration and closes old DB handles asynchronously. |
 

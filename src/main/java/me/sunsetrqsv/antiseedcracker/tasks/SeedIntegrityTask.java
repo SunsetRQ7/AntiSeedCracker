@@ -25,13 +25,13 @@ public final class SeedIntegrityTask implements Runnable {
         this.plugin = plugin;
     }
 
-    public void start() {
+    public synchronized void start() {
         stop();
         handle = FoliaSchedulerUtil.scheduleGlobalRepeating(
                 plugin, this, PERIOD_TICKS, PERIOD_TICKS);
     }
 
-    public void stop() {
+    public synchronized void stop() {
         CancelableTask current = handle;
         if (current != null) {
             current.cancel();

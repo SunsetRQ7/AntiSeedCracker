@@ -1,12 +1,18 @@
 package me.sunsetrqsv.antiseedcracker.listeners;
 
 import com.destroystokyo.paper.event.player.PlayerPostRespawnEvent;
+import io.papermc.paper.registry.RegistryAccess;
+import io.papermc.paper.registry.RegistryKey;
 import me.sunsetrqsv.antiseedcracker.AntiSeedCrackerPlugin;
 import me.sunsetrqsv.antiseedcracker.database.DatabaseManager;
 import me.sunsetrqsv.antiseedcracker.util.CommandUtil;
 import net.kyori.adventure.text.Component;
+import net.kyori.adventure.text.event.ClickEvent;
+import net.kyori.adventure.text.event.HoverEvent;
 import net.kyori.adventure.text.format.NamedTextColor;
+import org.bukkit.Bukkit;
 import org.bukkit.Location;
+import org.bukkit.NamespacedKey;
 import org.bukkit.entity.Player;
 import org.bukkit.event.EventHandler;
 import org.bukkit.event.EventPriority;
@@ -23,17 +29,22 @@ import org.bukkit.event.world.WorldUnloadEvent;
 
 import java.util.Locale;
 import java.util.UUID;
+import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 public final class PlayerSessionListener implements Listener {
 
     /**
-     * Matches /locate, /locatebiome, /minecraft:locate, and all modern subcommands
-     * (structure, biome, poi) including tag syntax (#minecraft:village) and namespaced IDs.
+     * Matches /locate, /locatebiome, /minecraft:locate with a required target argument
+     * (rejecting bare /locate or bare /locate structure so vanilla handles syntax errors).
      */
     static final Pattern LOCATE_PATTERN =
-            Pattern.compile("^/?(?:minecraft:)?locate(?:biome)?(?:\\s+(?:structure|biome|poi))?(?:\\s+[#\\w:/.-]+)?\\s*$",
-                    Pattern.CASE_INSENSITIVE);
+            Pattern.compile("^/?(?:minecraft:)?(locatebiome|locate)\\s+(?:(structure|biome|poi)\\s+)?([#a-z0-9_:/.-]+)\\s*$");
+
+    private static final Pattern VALID_KEY_SYNTAX =
+            Pattern.compile("^#?(?:[a-z0-9_.-]+:)?[a-z0-9_/.-]+$");
+
+    public record LocateQuery(String kind, String target) {}
 
     private final AntiSeedCrackerPlugin plugin;
 
@@ -149,24 +160,23 @@ public final class PlayerSessionListener implements Listener {
 
         if (!player.hasPermission("minecraft.command.locate")) return;
 
+        LocateQuery query = parseLocateQuery(locateCommand);
+        if (query == null || !isValidLocateTarget(query)) {
+            // Let vanilla reject incomplete or invalid /locate syntax naturally (no spoof oracle).
+            return;
+        }
+
         event.setCancelled(true);
 
-        String structureArg = extractStructureArg(locateCommand);
-        int[] fakeCoords = buildFakeLocateCoords(player, structureArg);
+        int[] fakeCoords = buildFakeLocateCoords(player, query.target());
         int fakeX = fakeCoords[0];
         int fakeZ = fakeCoords[1];
 
         double dx = fakeX - player.getLocation().getX();
         double dz = fakeZ - player.getLocation().getZ();
-        int dist = (int) Math.sqrt(dx * dx + dz * dz);
+        int dist = (int) Math.round(Math.hypot(dx, dz));
 
-        String displayName = formatStructureName(structureArg);
-        player.sendMessage(
-                Component.text("The nearest " + displayName + " is at ", NamedTextColor.WHITE)
-                        .append(Component.text("[" + fakeX + ", ~, " + fakeZ + "]", NamedTextColor.GREEN))
-                        .append(Component.text(" (approximately ", NamedTextColor.WHITE))
-                        .append(Component.text(String.valueOf(dist), NamedTextColor.GREEN))
-                        .append(Component.text(" blocks away)", NamedTextColor.WHITE)));
+        player.sendMessage(buildVanillaLocateSuccessComponent(query, fakeX, fakeZ, dist));
 
         DatabaseManager db = plugin.getDatabaseManager();
         if (db != null && plugin.getPluginConfig().isDatabaseLogEvents()) {
@@ -174,38 +184,133 @@ public final class PlayerSessionListener implements Listener {
                     player.getUniqueId().toString(),
                     player.getName(),
                     player.getWorld().getName(),
-                    "Spoofed " + structureArg + " -> [" + fakeX + ", " + fakeZ + "]");
+                    "Spoofed " + query.kind() + " " + query.target() + " -> [" + fakeX + ", " + fakeZ + "]");
         }
     }
 
+    /**
+     * Builds a vanilla-identical translatable {@code /locate} success response with clickable
+     * green coordinates ({@code [x, ~, z]}) and vanilla hover tooltip.
+     */
+    public static Component buildVanillaLocateSuccessComponent(LocateQuery query, int fakeX, int fakeZ, int dist) {
+        String translationKey = switch (query.kind()) {
+            case "biome" -> "commands.locate.biome.success";
+            case "poi" -> "commands.locate.poi.success";
+            default -> "commands.locate.structure.success";
+        };
+        Component coordsComponent = Component.text("[" + fakeX + ", ~, " + fakeZ + "]", NamedTextColor.GREEN)
+                .clickEvent(ClickEvent.suggestCommand("/tp @s " + fakeX + " ~ " + fakeZ))
+                .hoverEvent(HoverEvent.showText(Component.translatable("chat.coordinates.tooltip")));
+        return Component.translatable(
+                translationKey,
+                Component.text(query.target()),
+                coordsComponent,
+                Component.text(String.valueOf(dist))
+        );
+    }
+
     static String resolveLocateCommand(String normalized) {
-        if (LOCATE_PATTERN.matcher("/" + normalized).matches()) {
+        if (parseLocateQuery(normalized) != null) {
             return normalized;
         }
         if (CommandUtil.isWrapperCommand(normalized)) {
             String effective = CommandUtil.resolveExecuteTarget(normalized);
             if (CommandUtil.DEPTH_EXCEEDED_SENTINEL.equals(effective)) {
-                // Fail-closed: deeply nested /execute chains cannot bypass /locate spoofing.
-                return "locate structure minecraft:stronghold";
+                // Fail-closed only when the chain references locate, avoiding spurious spoofs.
+                String lower = normalized.toLowerCase(Locale.ROOT);
+                return (lower.contains("locate")) ? "locate structure minecraft:stronghold" : null;
             }
-            if (effective != null && LOCATE_PATTERN.matcher("/" + effective).matches()) {
+            if (effective != null && parseLocateQuery(effective) != null) {
                 return effective;
             }
         }
         return null;
     }
 
-    static String extractStructureArg(String command) {
-        String[] tokens = command.replaceFirst("^/", "").split("\\s+");
-        int startIdx = 1;
-        if (tokens.length > startIdx) {
-            String t1 = tokens[startIdx].toLowerCase(Locale.ROOT);
-            if (t1.equals("structure") || t1.equals("biome") || t1.equals("poi")) {
-                startIdx = 2;
-            }
+    /**
+     * Parses a normalized {@code locate} or {@code locatebiome} command into a structured
+     * {@link LocateQuery}, returning {@code null} for incomplete/bare commands (e.g. {@code /locate}
+     * or {@code /locate structure}) so vanilla syntax error handling is preserved.
+     */
+    public static LocateQuery parseLocateQuery(String command) {
+        if (command == null || command.isBlank()) return null;
+        Matcher m = LOCATE_PATTERN.matcher(command.trim());
+        if (!m.matches()) return null;
+
+        String cmd = m.group(1);
+        String sub = m.group(2);
+        String rawTarget = m.group(3);
+
+        // Reject bare "/locate structure", "/locate biome", "/locate poi" where the subcommand
+        // itself was captured as the target.
+        if (sub == null && cmd.equals("locate")
+                && (rawTarget.equals("structure") || rawTarget.equals("biome") || rawTarget.equals("poi"))) {
+            return null;
         }
-        if (tokens.length > startIdx) return tokens[startIdx].toLowerCase(Locale.ROOT);
-        return "minecraft:stronghold";
+
+        String kind = cmd.equals("locatebiome") ? "biome" : (sub != null ? sub : "structure");
+        String normalizedTarget = normalizeNamespacedTarget(rawTarget);
+        return new LocateQuery(kind, normalizedTarget);
+    }
+
+    static String extractStructureArg(String command) {
+        LocateQuery q = parseLocateQuery(command);
+        return q != null ? q.target() : null;
+    }
+
+    /**
+     * Validates that a {@link LocateQuery} references a syntactically valid tag or a real
+     * registered structure/biome (when running inside Paper/Folia) so gibberish targets like
+     * {@code /locate structure asdfgh} fall through to vanilla's real error message.
+     */
+    public static boolean isValidLocateTarget(LocateQuery query) {
+        if (query == null || query.target() == null || query.target().isBlank()) return false;
+        String target = query.target();
+        if (!VALID_KEY_SYNTAX.matcher(target).matches()) return false;
+
+        try {
+            if (Bukkit.getServer() == null) {
+                return true;
+            }
+            if (target.startsWith("#")) {
+                NamespacedKey tagKey = NamespacedKey.fromString(target.substring(1));
+                if (tagKey == null) return false;
+                // Only validate real tags against Bukkit's registry access when available.
+                return switch (query.kind()) {
+                    case "structure" -> {
+                        var tk = io.papermc.paper.registry.tag.TagKey.create(RegistryKey.STRUCTURE, tagKey);
+                        yield RegistryAccess.registryAccess().getRegistry(RegistryKey.STRUCTURE).hasTag(tk);
+                    }
+                    case "biome" -> {
+                        var tk = io.papermc.paper.registry.tag.TagKey.create(RegistryKey.BIOME, tagKey);
+                        yield RegistryAccess.registryAccess().getRegistry(RegistryKey.BIOME).hasTag(tk);
+                    }
+                    default -> true;
+                };
+            }
+            NamespacedKey key = NamespacedKey.fromString(target);
+            if (key == null) return false;
+            return switch (query.kind()) {
+                case "structure" -> RegistryAccess.registryAccess()
+                        .getRegistry(RegistryKey.STRUCTURE).get(key) != null;
+                case "biome" -> RegistryAccess.registryAccess()
+                        .getRegistry(RegistryKey.BIOME).get(key) != null;
+                case "poi" -> RegistryAccess.registryAccess()
+                        .getRegistry(RegistryKey.POINT_OF_INTEREST_TYPE).get(key) != null;
+                default -> false;
+            };
+        } catch (Throwable ignored) {
+            return true;
+        }
+    }
+
+    private static String normalizeNamespacedTarget(String raw) {
+        boolean isTag = raw.startsWith("#");
+        String body = isTag ? raw.substring(1) : raw;
+        if (!body.contains(":")) {
+            body = "minecraft:" + body;
+        }
+        return isTag ? "#" + body : body;
     }
 
     private int[] buildFakeLocateCoords(Player player, String structureArg) {
@@ -215,28 +320,23 @@ public final class PlayerSessionListener implements Listener {
         }
 
         if (key.equals("stronghold") || key.equals("eye_of_ender_located")) {
-            int[] fakeStronghold = plugin.getSeedManager().getFakeStronghold(player.getUniqueId());
-            if (fakeStronghold != null) return fakeStronghold;
+            Location loc = player.getLocation();
+            int[] xyz = plugin.getSeedManager().deriveDeterministicFakeStronghold(
+                    player.getWorld().getUID(),
+                    loc.getBlockX(),
+                    loc.getBlockZ(),
+                    player.getWorld().getMinHeight(),
+                    player.getWorld().getMaxHeight(),
+                    plugin.getPluginConfig().getFakeStrongholdMinDist(),
+                    plugin.getPluginConfig().getFakeStrongholdMaxDist()
+            );
+            return new int[]{xyz[0], xyz[2]};
         }
         int maxOffset = plugin.getPluginConfig().getSpoofLocateMaxOffset();
         int minOffset = maxOffset / 4;
+        // Preserve full namespaced key (including # tag prefix) so distinct targets never collide.
         return plugin.getSeedManager()
-                .getOrAssignFakeStructureLocation(player, key, minOffset, maxOffset);
-    }
-
-    private static String formatStructureName(String id) {
-        String clean = id.replace("#", "");
-        String name = clean.contains(":") ? clean.substring(clean.indexOf(':') + 1) : clean;
-        String[] parts = name.split("[_/-]");
-        StringBuilder sb = new StringBuilder();
-        for (String part : parts) {
-            if (!part.isEmpty()) {
-                if (!sb.isEmpty()) sb.append(' ');
-                sb.append(Character.toUpperCase(part.charAt(0)));
-                sb.append(part.substring(1).toLowerCase(Locale.ROOT));
-            }
-        }
-        return sb.toString();
+                .getOrAssignFakeStructureLocation(player, structureArg, minOffset, maxOffset);
     }
 
     public void unregister() {

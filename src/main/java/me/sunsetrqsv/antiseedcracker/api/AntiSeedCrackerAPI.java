@@ -73,6 +73,10 @@ public interface AntiSeedCrackerAPI {
      *         if AntiSeedCracker is not enabled.
      */
     static Optional<AntiSeedCrackerAPI> getService() {
-        return Optional.ofNullable(Bukkit.getServicesManager().load(AntiSeedCrackerAPI.class));
+        var server = Bukkit.getServer();
+        if (server == null) {
+            return Optional.empty();
+        }
+        return Optional.ofNullable(server.getServicesManager().load(AntiSeedCrackerAPI.class));
     }
 }

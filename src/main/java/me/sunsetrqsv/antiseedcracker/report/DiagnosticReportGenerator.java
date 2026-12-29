@@ -147,14 +147,6 @@ public final class DiagnosticReportGenerator {
         }
         detectedCompat.sort(String::compareTo);
 
-        Map<String, Long> counters = new LinkedHashMap<>();
-        DatabaseManager db = plugin.getDatabaseManager();
-        if (db != null) {
-            for (Map.Entry<String, Long> e : db.getStats().entrySet()) {
-                counters.put(sanitizeText(e.getKey(), 48), Math.max(0L, e.getValue()));
-            }
-        }
-
         return new ReportSnapshot(
                 reportId,
                 generatedUtc,
@@ -168,6 +160,36 @@ public final class DiagnosticReportGenerator {
                 List.copyOf(detectedCompat),
                 verification,
                 plugin.getLastAuditReport(),
+                Map.of()
+        );
+    }
+
+    /**
+     * Populates sanitized event-type counters from {@link DatabaseManager} on an async worker
+     * thread so {@link #captureSnapshot} performs zero disk I/O on Paper/Folia region threads.
+     */
+    public static ReportSnapshot enrichWithDatabaseStats(ReportSnapshot snapshot, DatabaseManager db) {
+        if (snapshot == null || db == null) return snapshot;
+        Map<String, Long> counters = new LinkedHashMap<>();
+        for (Map.Entry<String, Long> e : db.getStats().entrySet()) {
+            String key = sanitizeText(e.getKey(), 48);
+            if (!key.isEmpty()) {
+                counters.merge(key, Math.max(0L, e.getValue()), Long::sum);
+            }
+        }
+        return new ReportSnapshot(
+                snapshot.reportId(),
+                snapshot.generatedAtUtc(),
+                snapshot.serverSoftware(),
+                snapshot.minecraftVersion(),
+                snapshot.javaMajor(),
+                snapshot.onlineMode(),
+                snapshot.playerCountBucket(),
+                snapshot.pluginVersion(),
+                snapshot.packetEventsInitialized(),
+                snapshot.compatPlugins(),
+                snapshot.verification(),
+                snapshot.configAudit(),
                 Map.copyOf(counters)
         );
     }
@@ -200,7 +222,14 @@ public final class DiagnosticReportGenerator {
         Path htmlTarget = safeResolve(realDir, baseName + ".html");
 
         atomicWrite(realDir, jsonTarget, jsonBytes);
-        atomicWrite(realDir, htmlTarget, htmlBytes);
+        try {
+            atomicWrite(realDir, htmlTarget, htmlBytes);
+        } catch (IOException e) {
+            try {
+                Files.deleteIfExists(jsonTarget);
+            } catch (IOException ignored) { }
+            throw e;
+        }
 
         return new GeneratedBundle(
                 snapshot.reportId(),
@@ -386,7 +415,8 @@ public final class DiagnosticReportGenerator {
                 continue;
             }
             if (c <= 0x1F || (c >= 0x7F && c <= 0x9F)) continue;
-            if ((c >= 0x202A && c <= 0x202E) || (c >= 0x2066 && c <= 0x2069)) continue;
+            if ((c >= 0x202A && c <= 0x202E) || (c >= 0x2066 && c <= 0x2069)
+                    || c == 0x200E || c == 0x200F || c == 0x061C) continue;
             out.append(c);
         }
         return out.toString().trim();
@@ -448,7 +478,7 @@ public final class DiagnosticReportGenerator {
         int maxFiles = Math.max(0, maxKeepBundles * 2);
         try (Stream<Path> stream = Files.list(realDir)) {
             List<Path> files = stream
-                    .filter(Files::isRegularFile)
+                    .filter(p -> Files.isRegularFile(p, java.nio.file.LinkOption.NOFOLLOW_LINKS))
                     .filter(p -> {
                         String n = p.getFileName().toString();
                         return n.startsWith("report-") && (n.endsWith(".json") || n.endsWith(".html"));

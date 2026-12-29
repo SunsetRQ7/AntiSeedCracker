@@ -16,5 +16,5 @@ mvn clean package
 
 - Keep packet listeners non-blocking and lock-free. Never call synchronous Bukkit world/chunk methods from Netty threads.
 - Keep Folia compatibility intact: use `FoliaSchedulerUtil` instead of `BukkitScheduler`.
-- Any new feature that alters vanilla Survival gameplay should default to `false` in `config.yml`.
+- Core anti-seed-cracking protections default to `true` in `config.yml`, while aggressive gameplay-altering options (such as `slime_chunk_obfuscation`) default to `false`.
 - Add unit tests for pure logic changes under `src/test/java`.
