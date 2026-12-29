@@ -66,6 +66,7 @@ public final class PluginConfig {
     private final boolean treasureMapScrubItemComponents;
     private final boolean treasureMapScrubMerchantOffers;
     private final boolean treasureMapScrubEntityMetadata;
+    private final boolean treasureMapScrubMapPixels;
 
     private final boolean updateCheckerEnabled;
     private final String  modrinthProjectId;
@@ -150,6 +151,7 @@ public final class PluginConfig {
         this.treasureMapScrubItemComponents  = cfg.getBoolean("treasure_map_protection.scrub_item_components", true);
         this.treasureMapScrubMerchantOffers  = cfg.getBoolean("treasure_map_protection.scrub_merchant_offers", true);
         this.treasureMapScrubEntityMetadata  = cfg.getBoolean("treasure_map_protection.scrub_entity_metadata", true);
+        this.treasureMapScrubMapPixels       = cfg.getBoolean("treasure_map_protection.scrub_map_pixels", false);
 
         this.updateCheckerEnabled = cfg.getBoolean("update_checker.enabled", true);
         this.modrinthProjectId    = cfg.getString("update_checker.modrinth_id", "gQUW81Bf");
@@ -232,6 +234,7 @@ public final class PluginConfig {
     public boolean isTreasureMapScrubItemComponents()  { return treasureMapScrubItemComponents; }
     public boolean isTreasureMapScrubMerchantOffers()  { return treasureMapScrubMerchantOffers; }
     public boolean isTreasureMapScrubEntityMetadata()  { return treasureMapScrubEntityMetadata; }
+    public boolean isTreasureMapScrubMapPixels()       { return treasureMapScrubMapPixels; }
 
     public boolean isUpdateCheckerEnabled()            { return updateCheckerEnabled; }
     public String  getModrinthProjectId()              { return modrinthProjectId; }

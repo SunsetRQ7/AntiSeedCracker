@@ -123,7 +123,7 @@ public final class DiagnosticReportGenerator {
         if (!isConsole && senderId != null) {
             lastSenderMs.put(senderId, now);
             if (lastSenderMs.size() > 256) {
-                lastSenderMs.clear();
+                lastSenderMs.entrySet().removeIf(e -> now - e.getValue() >= PER_SENDER_COOLDOWN_MS);
             }
         }
         return true;

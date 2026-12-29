@@ -36,10 +36,13 @@ public final class DatabaseManager {
     public record AuditRecord(long timestampMs, String eventType, String playerName,
                               String worldName, String detail) {}
 
+    private record LogEntry(EventType type, String uuid, String name, String world, String detail, long ts) {}
+
     private final Path   logDir;
     private final Logger log;
 
-    private final LinkedBlockingQueue<Runnable> writeQueue = new LinkedBlockingQueue<>(QUEUE_CAP);
+    private final LinkedBlockingQueue<LogEntry> writeQueue = new LinkedBlockingQueue<>(QUEUE_CAP);
+    private final StringBuilder lineBuf = new StringBuilder(256);
 
     private volatile Thread  writerThread;
     private volatile boolean running = false;
@@ -57,7 +60,7 @@ public final class DatabaseManager {
     public void init() throws IOException {
         Files.createDirectories(logDir);
         startWriterThread();
-        log.info("[AntiSeedCracker] Audit log initialised at " + logDir.toAbsolutePath());
+        log.info("Audit log initialised at " + logDir.toAbsolutePath());
     }
 
     public void close() {
@@ -82,14 +85,14 @@ public final class DatabaseManager {
                          String detail) {
         if (!running) return;
         final long ts = System.currentTimeMillis();
-        boolean offered = writeQueue.offer(
-                () -> doAppend(type, playerUuid, playerName, worldName, detail, ts));
+        boolean offered = writeQueue.offer(new LogEntry(type, playerUuid, playerName, worldName, detail, ts));
         if (!offered) {
             log.fine("[ASC-Log] Write queue full - event dropped: " + type);
         }
     }
 
     public Map<String, Long> getStats() {
+        if (!Files.isDirectory(logDir)) return Collections.emptyMap();
         Map<String, Long> counts = new HashMap<>();
         try (DirectoryStream<Path> ds = Files.newDirectoryStream(logDir, "events-*.log")) {
             for (Path file : ds) {
@@ -123,6 +126,7 @@ public final class DatabaseManager {
      * first, using a bounded streaming tail buffer so large log files never spike heap usage.
      */
     public List<AuditRecord> getRecentEvents(int limit) {
+        if (!Files.isDirectory(logDir)) return Collections.emptyList();
         int capped = Math.max(1, Math.min(limit, 50));
         List<Path> files = new ArrayList<>();
         try (DirectoryStream<Path> ds = Files.newDirectoryStream(logDir, "events-*.log")) {
@@ -168,7 +172,7 @@ public final class DatabaseManager {
     }
 
     public int pruneOldEvents(int maxAgeDays) {
-        if (maxAgeDays < 1) {
+        if (maxAgeDays < 1 || !Files.isDirectory(logDir)) {
             return 0;
         }
         long now = System.currentTimeMillis();
@@ -193,7 +197,7 @@ public final class DatabaseManager {
             log.warning("[ASC-Log] Prune failed: " + e.getMessage());
         }
         if (removed > 0) {
-            log.info("[AntiSeedCracker] Pruned " + removed + " old audit log file(s).");
+            log.info("Pruned " + removed + " old audit log file(s).");
         }
         return removed;
     }
@@ -204,22 +208,22 @@ public final class DatabaseManager {
             try {
                 while (running || !writeQueue.isEmpty()) {
                     try {
-                        Runnable task = writeQueue.poll(POLL_TIMEOUT_MS, TimeUnit.MILLISECONDS);
-                        if (task == null) {
+                        LogEntry entry = writeQueue.poll(POLL_TIMEOUT_MS, TimeUnit.MILLISECONDS);
+                        if (entry == null) {
                             continue;
                         }
-                        task.run();
-                        Runnable next;
+                        doAppend(entry);
+                        LogEntry next;
                         while ((next = writeQueue.poll()) != null) {
-                            next.run();
+                            doAppend(next);
                         }
                         flushCurrentWriter();
                     } catch (InterruptedException e) {
                         // Keep interrupt flag cleared while draining remaining NIO FileChannel writes
                         // so ClosedByInterruptException cannot drop buffered shutdown audit records.
-                        Runnable remaining;
+                        LogEntry remaining;
                         while ((remaining = writeQueue.poll()) != null) {
-                            remaining.run();
+                            doAppend(remaining);
                         }
                         flushCurrentWriter();
                         Thread.currentThread().interrupt();
@@ -243,16 +247,18 @@ public final class DatabaseManager {
         return cachedDateStr;
     }
 
-    private void doAppend(EventType type,
-                          String uuid, String name, String world, String detail,
-                          long ts) {
-        String date = resolveUtcDate(ts);
-        String line = ts              + SEP
-                + type.name()         + SEP
-                + sanitise(uuid)      + SEP
-                + sanitise(name)      + SEP
-                + sanitise(world)     + SEP
-                + sanitise(detail);
+    private void doAppend(LogEntry entry) {
+        String date = resolveUtcDate(entry.ts());
+        lineBuf.setLength(0);
+        lineBuf.append(entry.ts()).append(SEP)
+               .append(entry.type().name()).append(SEP);
+        appendSanitised(lineBuf, entry.uuid());
+        lineBuf.append(SEP);
+        appendSanitised(lineBuf, entry.name());
+        lineBuf.append(SEP);
+        appendSanitised(lineBuf, entry.world());
+        lineBuf.append(SEP);
+        appendSanitised(lineBuf, entry.detail());
         try {
             if (currentWriter == null || !date.equals(currentWriterDate)) {
                 closeCurrentWriter();
@@ -262,7 +268,7 @@ public final class DatabaseManager {
                         StandardOpenOption.CREATE, StandardOpenOption.APPEND);
                 currentWriterDate = date;
             }
-            currentWriter.write(line);
+            currentWriter.append(lineBuf);
             currentWriter.newLine();
         } catch (IOException e) {
             log.warning("[ASC-Log] Write failed: " + e.getMessage());
@@ -291,9 +297,16 @@ public final class DatabaseManager {
         }
     }
 
-    private static String sanitise(String s) {
-        if (s == null) return "";
-        return s.replace("\t", " ").replace("\r", "").replace("\n", " ");
+    private static void appendSanitised(StringBuilder out, String s) {
+        if (s == null || s.isEmpty()) return;
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (c == '\t' || c == '\n') {
+                out.append(' ');
+            } else if (c != '\r') {
+                out.append(c);
+            }
+        }
     }
 
     public enum EventType {

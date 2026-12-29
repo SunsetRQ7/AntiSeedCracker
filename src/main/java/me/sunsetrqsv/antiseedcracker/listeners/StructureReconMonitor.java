@@ -2,6 +2,8 @@ package me.sunsetrqsv.antiseedcracker.listeners;
 
 import io.papermc.paper.registry.RegistryAccess;
 import io.papermc.paper.registry.RegistryKey;
+import io.papermc.paper.registry.TypedKey;
+import io.papermc.paper.registry.tag.TagKey;
 import me.sunsetrqsv.antiseedcracker.AntiSeedCrackerPlugin;
 import me.sunsetrqsv.antiseedcracker.api.event.ReconAlertEvent;
 import me.sunsetrqsv.antiseedcracker.database.DatabaseManager;
@@ -144,15 +146,57 @@ public final class StructureReconMonitor implements Listener {
             AntiSeedCrackerPlugin plugin, Registry<Structure> registry, List<String> names) {
         Set<Structure> set = new HashSet<>();
         for (String name : names) {
-            String key = name.trim().toLowerCase(Locale.ROOT);
-            if (key.isEmpty()) continue;
+            String raw = name.trim().toLowerCase(Locale.ROOT);
+            if (raw.isEmpty()) continue;
+            boolean explicitTag = raw.startsWith("#");
+            String key = explicitTag ? raw.substring(1) : raw;
             if (key.contains(":")) key = key.substring(key.indexOf(':') + 1);
-            Structure structure = registry.get(NamespacedKey.minecraft(key));
-            if (structure == null) {
-                plugin.getLogger().warning("[AntiSeedCracker] Unknown tracked structure '" + name + "', skipping.");
-                continue;
+            if (key.isEmpty()) continue;
+
+            NamespacedKey nsKey = NamespacedKey.minecraft(key);
+            if (!explicitTag) {
+                Structure direct = registry.get(nsKey);
+                if (direct != null) {
+                    set.add(direct);
+                    continue;
+                }
             }
-            set.add(structure);
+
+            // Try structure tag resolution (e.g. #minecraft:abandoned_camp or bare abandoned_camp on MC 26.3+).
+            boolean matchedAny = false;
+            try {
+                TagKey<Structure> tagKey = TagKey.create(RegistryKey.STRUCTURE, nsKey);
+                if (registry.hasTag(tagKey)) {
+                    for (TypedKey<Structure> member : registry.getTag(tagKey)) {
+                        Structure resolved = registry.get(member.key());
+                        if (resolved != null) {
+                            set.add(resolved);
+                            matchedAny = true;
+                        }
+                    }
+                }
+            } catch (Throwable ignored) { }
+
+            // Fallback: prefix expansion for biome-split structure families (e.g. abandoned_camp -> abandoned_camp_*).
+            if (!matchedAny && !explicitTag) {
+                String prefix = key + "_";
+                for (Structure candidate : registry) {
+                    NamespacedKey candidateKey = registry.getKey(candidate);
+                    if (candidateKey != null && candidateKey.getKey().startsWith(prefix)) {
+                        set.add(candidate);
+                        matchedAny = true;
+                    }
+                }
+            }
+
+            if (!matchedAny) {
+                if (key.equals("abandoned_camp")) {
+                    // Added in MC 26.3; absent on MC 26.1-26.2 by design.
+                    plugin.getLogger().fine("Optional MC 26.3+ structure '" + name + "' not present on this server version, skipping.");
+                } else {
+                    plugin.getLogger().warning("Unknown tracked structure '" + name + "', skipping.");
+                }
+            }
         }
         return set;
     }
@@ -215,9 +259,6 @@ public final class StructureReconMonitor implements Listener {
         Long graceUntil = teleportGraceEnd.get(uuid);
         if (graceUntil != null && System.currentTimeMillis() < graceUntil) return;
 
-        boolean holdingEye = isHoldingMaterial(player, Material.ENDER_EYE);
-        boolean holdingMap = isHoldingMap(player);
-
         UUID worldUid = toWorld.getUID();
         long chunkKey = packChunkKey(toChunkX, toChunkZ);
 
@@ -234,9 +275,10 @@ public final class StructureReconMonitor implements Listener {
             } catch (Exception e) {
                 return;
             }
-            List<StructureId> matches = new ArrayList<>();
+            List<StructureId> matches = null;
             for (GeneratedStructure s : structures) {
                 if (trackedStructures.contains(s.getStructure())) {
+                    if (matches == null) matches = new ArrayList<>(2);
                     BoundingBox bb = s.getBoundingBox();
                     NamespacedKey regKey = structureRegistry.getKey(s.getStructure());
                     String key = regKey != null ? regKey.getKey() : s.getStructure().toString();
@@ -246,7 +288,7 @@ public final class StructureReconMonitor implements Listener {
                             (int) Math.floor(bb.getMinZ())));
                 }
             }
-            found = matches.isEmpty() ? List.of() : List.copyOf(matches);
+            found = (matches == null) ? List.of() : List.copyOf(matches);
             if (worldCache.size() >= MAX_CACHED_CHUNKS_PER_WORLD) {
                 evictQuarter(worldCache.keySet(), MAX_CACHED_CHUNKS_PER_WORLD / 4);
             }
@@ -254,23 +296,27 @@ public final class StructureReconMonitor implements Listener {
         }
         if (found.isEmpty()) return;
 
+        boolean holdingEye = isHoldingMaterial(player, Material.ENDER_EYE);
+        boolean holdingMap = isHoldingMap(player);
+
         Set<StructureId> visited = visitedStructures.computeIfAbsent(
                 uuid, k -> ConcurrentHashMap.newKeySet());
         if (visited.size() >= MAX_VISITED_PER_PLAYER) {
             evictQuarter(visited, MAX_VISITED_PER_PLAYER / 4);
         }
 
-        List<StructureId> newlyVisited = new ArrayList<>();
+        List<StructureId> newlyVisited = null;
         for (StructureId id : found) {
             if (holdingEye && "stronghold".equalsIgnoreCase(id.structureKey())) {
                 navDiscountCounts.computeIfAbsent(uuid, k -> new AtomicInteger()).incrementAndGet();
                 continue;
             }
             if (visited.add(id)) {
+                if (newlyVisited == null) newlyVisited = new ArrayList<>(found.size());
                 newlyVisited.add(id);
             }
         }
-        if (newlyVisited.isEmpty()) return;
+        if (newlyVisited == null) return;
 
         int  windowSeconds    = cfg.getStructureReconWindowSeconds();
         int  threshold        = cfg.getStructureReconThreshold();
@@ -467,14 +513,12 @@ public final class StructureReconMonitor implements Listener {
     }
 
     private static <T> void evictQuarter(Set<T> set, int count) {
-        synchronized (set) {
-            Iterator<T> it = set.iterator();
-            int removed = 0;
-            while (removed < count && it.hasNext()) {
-                it.next();
-                it.remove();
-                removed++;
-            }
+        Iterator<T> it = set.iterator();
+        int removed = 0;
+        while (removed < count && it.hasNext()) {
+            it.next();
+            it.remove();
+            removed++;
         }
     }
 
@@ -509,6 +553,7 @@ public final class StructureReconMonitor implements Listener {
         if (key.equals("shipwreck_beached")) return "shipwreck";
         if (key.startsWith("village_")) return "village";
         if (key.startsWith("ocean_ruin_")) return "ocean_ruin";
+        if (key.startsWith("abandoned_camp_")) return "abandoned_camp";
         if (key.equals("ocean_monument")) return "monument";
         if (key.equals("jungle_temple")) return "jungle_pyramid";
         if (key.equals("woodland_mansion")) return "mansion";
@@ -656,7 +701,7 @@ public final class StructureReconMonitor implements Listener {
                 eval.visitCount(), eval.distinctTypes(), windowSeconds,
                 eval.liftableBits(), eval.regularBits(),
                 eval.straightness(), eval.headingEntropyNormalized());
-        plugin.getLogger().warning("[AntiSeedCracker] Structure recon alert: " + summary
+        plugin.getLogger().warning("Structure recon alert: " + summary
                 + " (alert-only; run '/asc inspect " + player.getName() + "').");
 
         plugin.broadcastAlert("Structure recon: " + summary + " — /asc inspect " + player.getName());

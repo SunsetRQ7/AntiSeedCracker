@@ -35,6 +35,7 @@ import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.format.NamedTextColor;
 import org.bstats.bukkit.Metrics;
 import org.bstats.charts.SimplePie;
+import org.bukkit.configuration.file.YamlConfiguration;
 import org.bukkit.entity.Player;
 import org.bukkit.plugin.PluginManager;
 import org.bukkit.plugin.ServicePriority;
@@ -48,8 +49,9 @@ import java.util.Objects;
 
 public final class AntiSeedCrackerPlugin extends JavaPlugin {
 
-    private static final int    BSTATS_PLUGIN_ID = 32378;
-    private static final String PERM_ALERTS      = "antiseedcracker.alerts";
+    private static final int    BSTATS_PLUGIN_ID             = 32378;
+    private static final String PERM_ALERTS                  = "antiseedcracker.alerts";
+    private static final long   UPDATE_CHECK_MIN_INTERVAL_MS = 10L * 60L * 1000L;
 
     private final Object reloadLock = new Object();
     private final DiagnosticReportGenerator diagnosticReportGenerator = new DiagnosticReportGenerator();
@@ -61,6 +63,7 @@ public final class AntiSeedCrackerPlugin extends JavaPlugin {
     private volatile String                         lastAuditGrade = "UNAUDITED";
     private volatile boolean                        packetEventsInitialized = false;
     private volatile boolean                        disabling = false;
+    private volatile long                           lastUpdateCheckMs = 0L;
 
     private final List<PacketListenerCommon> packetListeners = new ArrayList<>();
     private final java.util.Set<DatabaseManager> pendingClosingDatabases = java.util.concurrent.ConcurrentHashMap.newKeySet();
@@ -94,7 +97,7 @@ public final class AntiSeedCrackerPlugin extends JavaPlugin {
 
     @Override
     public void onEnable() {
-        getLogger().info("[AntiSeedCracker] Platform: " + PlatformUtil.name());
+        getLogger().info("Platform: " + PlatformUtil.name());
 
         saveDefaultConfig();
         try (InputStream defaults = getResource("config.yml")) {
@@ -102,7 +105,7 @@ public final class AntiSeedCrackerPlugin extends JavaPlugin {
                 reloadConfig();
             }
         } catch (Exception e) {
-            getLogger().warning("[AntiSeedCracker] Config migration failed: " + e.getMessage());
+            getLogger().warning("Config migration failed: " + e.getMessage());
         }
         pluginConfig = new PluginConfig(getConfig());
 
@@ -149,7 +152,7 @@ public final class AntiSeedCrackerPlugin extends JavaPlugin {
 
         setupMetrics();
 
-        getLogger().info("[AntiSeedCracker] Enabled v" + getPluginMeta().getVersion() + ".");
+        getLogger().info("Enabled v" + getPluginMeta().getVersion() + ".");
     }
 
     private void initOnlinePlayersRegionSafe() {
@@ -197,14 +200,14 @@ public final class AntiSeedCrackerPlugin extends JavaPlugin {
             WorldConfigAuditor.AuditReport report = WorldConfigAuditor.auditServerRoot(root);
             setLastAuditReport(report);
             if (report.paperDualRandomBugRisk()) {
-                getLogger().warning("[AntiSeedCracker] Paper 26.4 dual-randomizer risk (#14587) detected — run '/asc audit'.");
+                getLogger().warning("Paper 26.4 dual-randomizer risk (#14587) detected — run '/asc audit'.");
             }
             boolean hasFindings = !report.structuresHardened()
                     || !report.paperFeatureSeedsRandom()
                     || report.weakStringLevelSeed()
                     || report.exposedPaperSlimeSeed()
                     || report.paperSanitizerBypassRisk();
-            getLogger().info("[AntiSeedCracker] Config audit grade: " + report.grade()
+            getLogger().info("Config audit grade: " + report.grade()
                     + (hasFindings ? " — run '/asc audit' for details." : "."));
         });
     }
@@ -218,7 +221,7 @@ public final class AntiSeedCrackerPlugin extends JavaPlugin {
             int maxDays = pluginConfig.getDatabaseMaxEventAgeDays();
             FoliaSchedulerUtil.runAsync(this, () -> db.pruneOldEvents(maxDays));
         } catch (Exception e) {
-            getLogger().warning("[AntiSeedCracker] Audit log init failed ("
+            getLogger().warning("Audit log init failed ("
                     + e.getMessage() + ") - logging disabled.");
             databaseManager = null;
         }
@@ -226,8 +229,17 @@ public final class AntiSeedCrackerPlugin extends JavaPlugin {
 
     private void initUpdateCheckerIfEnabled() {
         if (pluginConfig.isUpdateCheckerEnabled()) {
-            UpdateChecker uc = new UpdateChecker(this, pluginConfig.getModrinthProjectId());
+            String targetProjectId = pluginConfig.getModrinthProjectId();
+            UpdateChecker existing = updateChecker;
+            long now = System.currentTimeMillis();
+            if (existing != null
+                    && Objects.equals(existing.getProjectId(), targetProjectId)
+                    && (now - lastUpdateCheckMs) < UPDATE_CHECK_MIN_INTERVAL_MS) {
+                return;
+            }
+            UpdateChecker uc = new UpdateChecker(this, targetProjectId);
             updateChecker = uc;
+            lastUpdateCheckMs = now;
             uc.checkAsync();
         } else {
             updateChecker = null;
@@ -301,12 +313,23 @@ public final class AntiSeedCrackerPlugin extends JavaPlugin {
                 } catch (Exception ignored) { }
             }
         }
-        getLogger().info("[AntiSeedCracker] Disabled.");
+        getLogger().info("Disabled.");
     }
 
-    public void reload() {
+    public boolean reload() {
         synchronized (reloadLock) {
-            if (disabling) return;
+            if (disabling) return false;
+            File configFile = new File(getDataFolder(), "config.yml");
+            if (configFile.isFile()) {
+                try {
+                    YamlConfiguration probe = new YamlConfiguration();
+                    probe.load(configFile);
+                } catch (Exception e) {
+                    getLogger().warning("Refusing to reload malformed config.yml ("
+                            + e.getMessage() + ") — keeping active configuration.");
+                    return false;
+                }
+            }
             if (seedIntegrityTask != null) seedIntegrityTask.stop();
             unregisterListeners();
 
@@ -357,7 +380,8 @@ public final class AntiSeedCrackerPlugin extends JavaPlugin {
                 FoliaSchedulerUtil.runAsync(this, () -> setLastAuditReport(WorldConfigAuditor.auditServerRoot(root)));
             }
 
-            getLogger().info("[AntiSeedCracker] Reloaded.");
+            getLogger().info("Reloaded.");
+            return true;
         }
     }
 

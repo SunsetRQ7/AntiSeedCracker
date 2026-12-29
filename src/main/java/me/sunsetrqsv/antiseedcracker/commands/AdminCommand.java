@@ -88,6 +88,7 @@ public final class AdminCommand implements CommandExecutor, TabCompleter {
         m.put("mapcomponents",   new ToggleSpec("treasure_map_protection.scrub_item_components", true));
         m.put("merchantmaps",    new ToggleSpec("treasure_map_protection.scrub_merchant_offers", true));
         m.put("entitymaps",      new ToggleSpec("treasure_map_protection.scrub_entity_metadata", true));
+        m.put("mappixels",       new ToggleSpec("treasure_map_protection.scrub_map_pixels", false));
         m.put("database",        new ToggleSpec("database.enabled", true));
         m.put("probing",         new ToggleSpec("command_probing_monitor.enabled", true));
         return Collections.unmodifiableMap(m);
@@ -204,7 +205,9 @@ public final class AdminCommand implements CommandExecutor, TabCompleter {
                 return;
             }
             lastVerifyMs.put(player.getUniqueId(), now);
-            if (lastVerifyMs.size() > 256) lastVerifyMs.clear();
+            if (lastVerifyMs.size() > 256) {
+                lastVerifyMs.entrySet().removeIf(e -> now - e.getValue() >= VERIFY_COOLDOWN_MS);
+            }
         }
 
         VerificationReport report = plugin.getApi() != null ? plugin.getApi().verifyProtections() : ProtectionVerifier.verifyLive(plugin);
@@ -280,7 +283,7 @@ public final class AdminCommand implements CommandExecutor, TabCompleter {
                     };
                     deliverToSender(sender, reply);
                 } catch (Exception e) {
-                    plugin.getLogger().warning("[AntiSeedCracker] Report generation failed: " + e.getMessage());
+                    plugin.getLogger().warning("Report generation failed: " + e.getMessage());
                     deliverToSender(sender, () -> sender.sendMessage(msg(Component.text(
                             "Report generation failed. Check server console for details.", NamedTextColor.RED))));
                 } finally {
@@ -289,7 +292,7 @@ public final class AdminCommand implements CommandExecutor, TabCompleter {
             });
         } catch (Throwable t) {
             gen.releaseSlot();
-            plugin.getLogger().warning("[AntiSeedCracker] Could not start report generation: " + t.getMessage());
+            plugin.getLogger().warning("Could not start report generation: " + t.getMessage());
             sender.sendMessage(msg(Component.text(
                     "Report generation failed to start. Check server console for details.", NamedTextColor.RED)));
         }
@@ -581,11 +584,16 @@ public final class AdminCommand implements CommandExecutor, TabCompleter {
 
     private void handleReload(CommandSender sender) {
         try {
-            plugin.reload();
-            sender.sendMessage(msg(Component.text("Reloaded.", NamedTextColor.GREEN)));
+            if (plugin.reload()) {
+                sender.sendMessage(msg(Component.text("Reloaded.", NamedTextColor.GREEN)));
+            } else {
+                sender.sendMessage(msg(Component.text(
+                        "Reload refused: config.yml has invalid YAML syntax. Keeping active configuration.",
+                        NamedTextColor.RED)));
+            }
         } catch (Exception e) {
             sender.sendMessage(msg(Component.text("Reload failed: " + e.getMessage(), NamedTextColor.RED)));
-            plugin.getLogger().severe("[AntiSeedCracker] Reload exception: " + e.getMessage());
+            plugin.getLogger().severe("Reload exception: " + e.getMessage());
         }
     }
 
@@ -616,12 +624,17 @@ public final class AdminCommand implements CommandExecutor, TabCompleter {
         plugin.getConfig().set(spec.configPath(), newValue);
         plugin.saveConfig();
         try {
-            plugin.reload();
+            if (!plugin.reload()) {
+                sender.sendMessage(msg(Component.text(
+                        "config.yml was updated, but live reload was refused due to invalid YAML.",
+                        NamedTextColor.RED)));
+                return;
+            }
             sender.sendMessage(msg(Component.text(feature + " -> ", NamedTextColor.AQUA)
                     .append(Component.text(String.valueOf(newValue),
                             newValue ? NamedTextColor.GREEN : NamedTextColor.RED))));
         } catch (Exception e) {
-            plugin.getLogger().warning("[AntiSeedCracker] Toggle reload failed: " + e.getMessage());
+            plugin.getLogger().warning("Toggle reload failed: " + e.getMessage());
             sender.sendMessage(msg(Component.text(
                     "config.yml was updated, but live reload failed. Check server console.", NamedTextColor.RED)));
         }
@@ -686,7 +699,7 @@ public final class AdminCommand implements CommandExecutor, TabCompleter {
         UpdateChecker uc = plugin.getUpdateChecker();
         sender.sendMessage(Component.empty());
         sender.sendMessage(msg(Component.text("━━ AntiSeedCracker Info ━━", NamedTextColor.GOLD)));
-        sender.sendMessage(msg(Component.text("Version:  " + plugin.getPluginMeta().getVersion(), NamedTextColor.WHITE)));
+        sender.sendMessage(msg(Component.text("Version:  " + plugin.getPluginMeta().getVersion() + " (Sunrise Edition)", NamedTextColor.WHITE)));
         sender.sendMessage(msg(Component.text("Platform: " + PlatformUtil.name(), NamedTextColor.WHITE)));
         if (uc != null && !uc.isUpToDate() && uc.getLatestVersion() != null) {
             sender.sendMessage(msg(Component.text("Update:   v" + uc.getLatestVersion() + " available (" + uc.getProjectUrl() + ")", NamedTextColor.YELLOW)));

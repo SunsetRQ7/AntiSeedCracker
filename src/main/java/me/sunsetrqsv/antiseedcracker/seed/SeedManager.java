@@ -73,7 +73,7 @@ public final class SeedManager {
                     return existing;
                 }
                 if (logger != null) {
-                    logger.warning("[AntiSeedCracker] " + SECRET_KEY_FILENAME
+                    logger.warning("" + SECRET_KEY_FILENAME
                             + " had unexpected length (" + existing.length + " bytes); regenerating atomically.");
                 }
             }
@@ -98,7 +98,7 @@ public final class SeedManager {
             return fresh;
         } catch (IOException e) {
             if (logger != null) {
-                logger.warning("[AntiSeedCracker] Could not persist " + SECRET_KEY_FILENAME
+                logger.warning("Could not persist " + SECRET_KEY_FILENAME
                         + " (" + e.getMessage() + ") - using ephemeral boot key.");
             }
             return generateSecretBytes();
@@ -122,9 +122,17 @@ public final class SeedManager {
         return bytes;
     }
 
+    private static final ThreadLocal<Mac> THREAD_LOCAL_MAC = ThreadLocal.withInitial(() -> {
+        try {
+            return Mac.getInstance(HMAC_ALGORITHM);
+        } catch (GeneralSecurityException e) {
+            throw new IllegalStateException("HMAC-SHA256 unavailable on JVM", e);
+        }
+    });
+
     private static byte[] deriveDigest(byte[] key, String label) {
         try {
-            Mac mac = Mac.getInstance(HMAC_ALGORITHM);
+            Mac mac = THREAD_LOCAL_MAC.get();
             mac.init(new SecretKeySpec(key, HMAC_ALGORITHM));
             return mac.doFinal(label.getBytes(StandardCharsets.UTF_8));
         } catch (GeneralSecurityException e) {
@@ -132,9 +140,19 @@ public final class SeedManager {
         }
     }
 
+    private static long bigEndianLong(byte[] b, int off) {
+        return ((long) (b[off]     & 0xFF) << 56)
+             | ((long) (b[off + 1] & 0xFF) << 48)
+             | ((long) (b[off + 2] & 0xFF) << 40)
+             | ((long) (b[off + 3] & 0xFF) << 32)
+             | ((long) (b[off + 4] & 0xFF) << 24)
+             | ((long) (b[off + 5] & 0xFF) << 16)
+             | ((long) (b[off + 6] & 0xFF) <<  8)
+             | ((long) (b[off + 7] & 0xFF));
+    }
+
     private static long deriveLong(byte[] key, String label) {
-        byte[] digest = deriveDigest(key, label);
-        return ByteBuffer.wrap(digest, 0, Long.BYTES).getLong();
+        return bigEndianLong(deriveDigest(key, label), 0);
     }
 
     /**

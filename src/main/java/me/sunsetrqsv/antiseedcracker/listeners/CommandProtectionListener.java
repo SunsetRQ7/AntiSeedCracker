@@ -58,7 +58,7 @@ public final class CommandProtectionListener implements Listener {
             player.sendMessage(cfg.getMessageSeedBlockedPlayer());
         }
         plugin.getLogger().warning(
-                "[AntiSeedCracker] Seed command blocked for " + player.getName() + ": " + raw);
+                "Seed command blocked for " + player.getName() + ": " + raw);
 
         DatabaseManager db = plugin.getDatabaseManager();
         if (db != null && cfg.isDatabaseLogEvents()) {
@@ -80,7 +80,7 @@ public final class CommandProtectionListener implements Listener {
 
         event.setCancelled(true);
         event.getSender().sendMessage(plugin.getPluginConfig().getMessageSeedBlockedConsole());
-        plugin.getLogger().warning("[AntiSeedCracker] Console seed command blocked: " + raw);
+        plugin.getLogger().warning("Console seed command blocked: " + raw);
     }
 
     @EventHandler(priority = EventPriority.LOWEST, ignoreCancelled = false)
@@ -92,7 +92,7 @@ public final class CommandProtectionListener implements Listener {
 
         event.setCancelled(true);
         event.getSender().sendMessage(plugin.getPluginConfig().getMessageSeedBlockedConsole());
-        plugin.getLogger().warning("[AntiSeedCracker] RCON seed command blocked: " + raw);
+        plugin.getLogger().warning("RCON seed command blocked: " + raw);
     }
 
     @EventHandler(priority = EventPriority.HIGH)
@@ -120,11 +120,11 @@ public final class CommandProtectionListener implements Listener {
         if (!hideAdmin && !hideSeed) return;
 
         String buffer = event.getBuffer();
-        if (buffer != null && !buffer.isBlank()) {
-            String trimmed = buffer.trim();
+        String trimmed = (buffer != null) ? buffer.trim() : "";
+        List<String> extra = cfg.getExtraBlockedCommands();
+        if (!trimmed.isEmpty()) {
             int firstSpace = CommandUtil.indexOfWhitespace(trimmed);
             String rootToken = firstSpace >= 0 ? trimmed.substring(0, firstSpace) : trimmed;
-            List<String> extra = cfg.getExtraBlockedCommands();
             if ((hideSeed && (isBlockedLabel(rootToken, extra) || isBlocked(trimmed)))
                     || (hideAdmin && isAdminCommandLabel(rootToken))) {
                 event.setCompletions(List.of());
@@ -133,8 +133,7 @@ public final class CommandProtectionListener implements Listener {
             }
         }
 
-        String prefix = buffer != null ? buffer.trim() : "";
-        List<String> extra = cfg.getExtraBlockedCommands();
+        String prefix = trimmed;
         java.util.function.Predicate<AsyncTabCompleteEvent.Completion> shouldHide = c -> {
             String suggestion = c.suggestion();
             return (hideSeed && (isBlockedLabel(suggestion, extra)
@@ -160,8 +159,8 @@ public final class CommandProtectionListener implements Listener {
 
         List<String> extra = cfg.getExtraBlockedCommands();
         String buffer = event.getBuffer();
-        if (buffer != null && !buffer.isBlank()) {
-            String trimmed = buffer.trim();
+        String trimmed = (buffer != null) ? buffer.trim() : "";
+        if (!trimmed.isEmpty()) {
             int firstSpace = CommandUtil.indexOfWhitespace(trimmed);
             String rootToken = firstSpace >= 0 ? trimmed.substring(0, firstSpace) : trimmed;
             if ((hideSeed && (isBlockedLabel(rootToken, extra) || isBlocked(trimmed)))
@@ -171,7 +170,7 @@ public final class CommandProtectionListener implements Listener {
             }
         }
 
-        String prefix = buffer != null ? buffer.trim() : "";
+        String prefix = trimmed;
         java.util.function.Predicate<String> shouldHide = c ->
                 (hideSeed && (isBlockedLabel(c, extra)
                         || (!prefix.isEmpty() && isBlocked(prefix + " " + c))))
@@ -219,9 +218,29 @@ public final class CommandProtectionListener implements Listener {
     }
 
     private boolean isExtraBlockedCommand(String normalized) {
-        String collapsed = MULTI_SPACE.matcher(normalized).replaceAll(" ");
-        for (String entry : plugin.getPluginConfig().getExtraBlockedCommands()) {
+        List<String> extra = plugin.getPluginConfig().getExtraBlockedCommands();
+        if (extra.isEmpty()) return false;
+        String collapsed = needsWhitespaceCollapse(normalized)
+                ? MULTI_SPACE.matcher(normalized).replaceAll(" ")
+                : normalized;
+        for (String entry : extra) {
             if (CommandUtil.startsWithWord(collapsed, entry)) return true;
+        }
+        return false;
+    }
+
+    private static boolean needsWhitespaceCollapse(String s) {
+        boolean prevSpace = false;
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (c == ' ') {
+                if (prevSpace) return true;
+                prevSpace = true;
+            } else if (Character.isWhitespace(c)) {
+                return true;
+            } else {
+                prevSpace = false;
+            }
         }
         return false;
     }
@@ -250,7 +269,7 @@ public final class CommandProtectionListener implements Listener {
 
         String summary = player.getName() + " triggered " + threshold
                 + "+ blocked seed commands within " + windowSeconds + "s";
-        plugin.getLogger().warning("[AntiSeedCracker] Command-probing alert: " + summary + ".");
+        plugin.getLogger().warning("Command-probing alert: " + summary + ".");
         plugin.broadcastAlert("Command probing: " + summary);
 
         DatabaseManager db = plugin.getDatabaseManager();

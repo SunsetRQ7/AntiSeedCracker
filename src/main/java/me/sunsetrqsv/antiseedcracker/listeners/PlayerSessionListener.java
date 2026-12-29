@@ -285,7 +285,11 @@ public final class PlayerSessionListener implements Listener {
                         var tk = io.papermc.paper.registry.tag.TagKey.create(RegistryKey.BIOME, tagKey);
                         yield RegistryAccess.registryAccess().getRegistry(RegistryKey.BIOME).hasTag(tk);
                     }
-                    default -> true;
+                    case "poi" -> {
+                        var tk = io.papermc.paper.registry.tag.TagKey.create(RegistryKey.POINT_OF_INTEREST_TYPE, tagKey);
+                        yield RegistryAccess.registryAccess().getRegistry(RegistryKey.POINT_OF_INTEREST_TYPE).hasTag(tk);
+                    }
+                    default -> false;
                 };
             }
             NamespacedKey key = NamespacedKey.fromString(target);

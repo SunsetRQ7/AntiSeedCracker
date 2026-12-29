@@ -72,7 +72,7 @@ public final class EndCityProtector implements Listener {
                     }
                 }
             } catch (Exception e) {
-                plugin.getLogger().warning("[AntiSeedCracker] EndCityProtector scan error"
+                plugin.getLogger().warning("EndCityProtector scan error"
                         + " at chunk (" + chunk.getX() + "," + chunk.getZ() + "): " + e.getMessage());
             }
         });

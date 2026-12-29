@@ -27,12 +27,14 @@ import com.github.retrooper.packetevents.wrapper.play.server.WrapperPlayServerWi
 import me.sunsetrqsv.antiseedcracker.AntiSeedCrackerPlugin;
 import me.sunsetrqsv.antiseedcracker.database.DatabaseManager;
 
+import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * 8-channel explorer/treasure map coordinate scrubber (enabled by default for v3.x parity; configurable in config.yml):
@@ -47,6 +49,8 @@ import java.util.UUID;
 public final class MapSeedInterceptor extends PacketListenerAbstract {
 
     private static final int MAX_CONTAINER_DEPTH = 4;
+    private static final int MAX_DECO_CACHE_SIZE = 256;
+    private static final Map<String, Boolean> STRUCTURE_DECO_CACHE = new ConcurrentHashMap<>();
 
     private final AntiSeedCrackerPlugin plugin;
 
@@ -115,8 +119,17 @@ public final class MapSeedInterceptor extends PacketListenerAbstract {
 
             if (modified) {
                 wrapper.setDecorations(decorations);
+                if (plugin.getPluginConfig().isTreasureMapScrubMapPixels()) {
+                    byte[] pixels = wrapper.getData();
+                    if (pixels != null && pixels.length > 0) {
+                        Arrays.fill(pixels, (byte) 0);
+                        wrapper.setData(pixels);
+                    }
+                }
                 event.markForReEncode(true);
-                logScramble(event, "MAP_DATA markers scrambled (map #" + mapId + ")");
+                if (plugin.getDatabaseManager() != null && plugin.getPluginConfig().isDatabaseLogEvents()) {
+                    logScramble(event, "MAP_DATA markers scrambled (map #" + mapId + ")");
+                }
             } else {
                 event.setLastUsedWrapper(null);
             }
@@ -386,8 +399,10 @@ public final class MapSeedInterceptor extends PacketListenerAbstract {
 
     public static boolean isStructureDecorationName(String rawName) {
         if (rawName == null) return false;
+        Boolean cached = STRUCTURE_DECO_CACHE.get(rawName);
+        if (cached != null) return cached;
         String name = rawName.toUpperCase(Locale.ROOT);
-        return name.contains("MANSION")
+        boolean match = name.contains("MANSION")
                 || name.contains("MONUMENT")
                 || name.contains("TARGET_X")
                 || name.contains("RED_X")
@@ -402,7 +417,15 @@ public final class MapSeedInterceptor extends PacketListenerAbstract {
                 || name.contains("OCEAN_RUIN")
                 || name.contains("FORTRESS")
                 || name.contains("BASTION")
-                || name.contains("STRONGHOLD");
+                || name.contains("STRONGHOLD")
+                || name.contains("IGLOO")
+                || name.contains("SHIPWRECK")
+                || name.contains("TRAIL_RUINS")
+                || name.contains("BURIED_TREASURE");
+        if (STRUCTURE_DECO_CACHE.size() < MAX_DECO_CACHE_SIZE) {
+            STRUCTURE_DECO_CACHE.putIfAbsent(rawName, match);
+        }
+        return match;
     }
 
     public static byte fakeCoordinate(long sessionSalt, int mapId, String typeName,

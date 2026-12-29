@@ -62,10 +62,10 @@ public final class LoginPacketInterceptor extends PacketListenerAbstract {
             event.setLastUsedWrapper(null);
             event.markForReEncode(false);
             if (warnedOnce.compareAndSet(false, true)) {
-                plugin.getLogger().warning("[AntiSeedCracker] Failed to spoof login seed for " + name
+                plugin.getLogger().warning("Failed to spoof login seed for " + name
                         + " (further occurrences logged at FINE): " + e.getMessage());
             } else {
-                plugin.getLogger().fine("[AntiSeedCracker] Failed to spoof login seed for " + name + ": " + e.getMessage());
+                plugin.getLogger().fine("Failed to spoof login seed for " + name + ": " + e.getMessage());
             }
         }
     }

@@ -35,30 +35,35 @@ public final class WorldConfigAuditor {
     private static final long MIN_STRONG_NUMERIC_SEED  = 1_000_000_000L;
     private static final int  MAX_DATAPACK_SCAN_ITEMS  = 256;
 
-    private static final Map<String, Object> VANILLA_SPIGOT_SALTS     = buildVanillaSpigotSalts();
-    private static final List<String>        PAPER_264_STRUCTURE_SETS = List.of(
-            "minecraft:villages",
-            "minecraft:desert_pyramids",
-            "minecraft:igloos",
-            "minecraft:jungle_temples",
-            "minecraft:swamp_huts",
-            "minecraft:ocean_monuments",
-            "minecraft:shipwrecks",
-            "minecraft:ocean_ruins",
-            "minecraft:pillager_outposts",
-            "minecraft:end_cities",
-            "minecraft:nether_complexes",
-            "minecraft:woodland_mansions",
-            "minecraft:nether_fossils",
-            "minecraft:ruined_portals",
-            "minecraft:ancient_cities",
-            "minecraft:trail_ruins",
-            "minecraft:trial_chambers",
-            "minecraft:abandoned_camp",
-            "minecraft:buried_treasures",
-            "minecraft:mineshafts",
-            "minecraft:strongholds"
-    );
+    private static final Map<String, Object> VANILLA_SPIGOT_SALTS    = buildVanillaSpigotSalts();
+    private static final Map<String, Object> VANILLA_PAPER_264_SALTS = buildVanillaPaper264Salts();
+    private static final List<String>        PAPER_264_STRUCTURE_SETS = List.copyOf(VANILLA_PAPER_264_SALTS.keySet());
+
+    private static Map<String, Object> buildVanillaPaper264Salts() {
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("minecraft:villages",          10387312);
+        m.put("minecraft:desert_pyramids",   14357617);
+        m.put("minecraft:igloos",            14357618);
+        m.put("minecraft:jungle_temples",    14357619);
+        m.put("minecraft:swamp_huts",        14357620);
+        m.put("minecraft:ocean_monuments",   10387313);
+        m.put("minecraft:shipwrecks",        165745295);
+        m.put("minecraft:ocean_ruins",       14357621);
+        m.put("minecraft:pillager_outposts", 165745296);
+        m.put("minecraft:end_cities",        10387313);
+        m.put("minecraft:nether_complexes",  30084232);
+        m.put("minecraft:woodland_mansions", 10387319);
+        m.put("minecraft:nether_fossils",    14357921);
+        m.put("minecraft:ruined_portals",    34222645);
+        m.put("minecraft:ancient_cities",    20083232);
+        m.put("minecraft:trail_ruins",       83469867);
+        m.put("minecraft:trial_chambers",    94251327);
+        m.put("minecraft:abandoned_camp",    91231127);
+        m.put("minecraft:buried_treasures",  10387320);
+        m.put("minecraft:mineshafts",        "default");
+        m.put("minecraft:strongholds",       "default");
+        return Collections.unmodifiableMap(m);
+    }
 
     private static Map<String, Object> buildVanillaSpigotSalts() {
         Map<String, Object> m = new LinkedHashMap<>();
@@ -121,7 +126,8 @@ public final class WorldConfigAuditor {
             if (!spigotFound && !paperDefaultsFound) return "UNKNOWN";
             boolean structOk = structuresHardened();
             if (structOk && paperFeatureSeedsRandom && paperAntiXrayEnabled
-                    && !paperDualRandomBugRisk && !weakStringLevelSeed && !exposedPaperSlimeSeed) {
+                    && !paperDualRandomBugRisk && !weakStringLevelSeed && !exposedPaperSlimeSeed
+                    && !paperSanitizerBypassRisk && !paperLodestoneUnobfuscated) {
                 return "A+";
             }
             if (structOk && paperFeatureSeedsRandom && !paperDualRandomBugRisk) {
@@ -179,7 +185,17 @@ public final class WorldConfigAuditor {
             YamlConfiguration paper = YamlConfiguration.loadConfiguration(paperDefaultsFile);
             paperStructureSeedsAutoFlag = paper.getBoolean("structure-seeds.generate-random-seeds-for-all", false);
             ConfigurationSection manualSets = paper.getConfigurationSection("structure-seeds.structure-sets");
-            boolean manualSetsHardened = manualSets != null && manualSets.getKeys(false).size() >= 18;
+            boolean manualSetsHardened = false;
+            if (manualSets != null) {
+                int hardenedCount = 0;
+                for (Map.Entry<String, Object> entry : VANILLA_PAPER_264_SALTS.entrySet()) {
+                    if (manualSets.contains(entry.getKey())
+                            && !isVanillaDefault(manualSets.get(entry.getKey()), entry.getValue())) {
+                        hardenedCount++;
+                    }
+                }
+                manualSetsHardened = hardenedCount >= 18;
+            }
             paperStructureSeedsRandom = paperStructureSeedsAutoFlag || manualSetsHardened;
 
             paperFeatureSeedsRandom   = paper.getBoolean("feature-seeds.generate-random-seeds-for-all", false);

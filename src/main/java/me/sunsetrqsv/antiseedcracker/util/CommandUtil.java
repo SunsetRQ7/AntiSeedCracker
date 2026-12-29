@@ -30,18 +30,37 @@ public final class CommandUtil {
     private CommandUtil() {}
 
     public static String normalizeRoot(String raw) {
-        if (raw == null) return "";
-        String s = raw.trim();
-        while (s.startsWith("/")) {
-            s = s.substring(1).trim();
+        if (raw == null || raw.isEmpty()) return "";
+        int len = raw.length();
+        int start = 0;
+        int end = len;
+        while (end > start && raw.charAt(end - 1) <= ' ') end--;
+        while (start < end) {
+            char c = raw.charAt(start);
+            if (c <= ' ' || c == '/') start++;
+            else break;
         }
-        int firstSpace = indexOfWhitespace(s);
-        int searchEnd = firstSpace < 0 ? s.length() - 1 : firstSpace - 1;
-        int colon = searchEnd >= 0 ? s.lastIndexOf(':', searchEnd) : -1;
+        if (start >= end) return "";
+        int firstSpace = -1;
+        for (int i = start; i < end; i++) {
+            if (Character.isWhitespace(raw.charAt(i))) {
+                firstSpace = i;
+                break;
+            }
+        }
+        int searchEnd = (firstSpace < 0 ? end : firstSpace) - 1;
+        int colon = -1;
+        for (int i = searchEnd; i >= start; i--) {
+            if (raw.charAt(i) == ':') {
+                colon = i;
+                break;
+            }
+        }
         if (colon >= 0) {
-            s = s.substring(colon + 1);
+            start = colon + 1;
+            while (start < end && raw.charAt(start) <= ' ') start++;
         }
-        return s.trim().toLowerCase(Locale.ROOT);
+        return raw.substring(start, end).toLowerCase(Locale.ROOT);
     }
 
     public static boolean startsWithWord(String normalized, String word) {

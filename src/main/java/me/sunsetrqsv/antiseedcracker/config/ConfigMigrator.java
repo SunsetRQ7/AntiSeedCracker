@@ -38,7 +38,7 @@ public final class ConfigMigrator {
             current.load(configFile);
         } catch (InvalidConfigurationException | IOException e) {
             if (logger != null) {
-                logger.warning("[AntiSeedCracker] Config migration skipped because config.yml could not be parsed: "
+                logger.warning("Config migration skipped because config.yml could not be parsed: "
                         + e.getMessage());
             }
             return false;
@@ -85,7 +85,7 @@ public final class ConfigMigrator {
             tmpPath = null;
 
             if (logger != null) {
-                logger.info("[AntiSeedCracker] Migrated config.yml from v" + existingVersion
+                logger.info("Migrated config.yml from v" + existingVersion
                         + " to v" + CURRENT_VERSION + " (backup: " + backupPath.getFileName() + ").");
             }
             return true;
@@ -96,7 +96,7 @@ public final class ConfigMigrator {
                 } catch (IOException ignored) { }
             }
             if (logger != null) {
-                logger.warning("[AntiSeedCracker] Config migration skipped due to I/O error: " + e.getMessage());
+                logger.warning("Config migration skipped due to I/O error: " + e.getMessage());
             }
             return false;
         }

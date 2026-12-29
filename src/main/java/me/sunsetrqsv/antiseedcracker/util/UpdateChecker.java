@@ -47,7 +47,7 @@ public final class UpdateChecker {
     public void checkAsync() {
         if (projectId == null || projectId.isBlank()
                 || projectId.equalsIgnoreCase(UNSET_PLACEHOLDER)) {
-            log.info("[AntiSeedCracker] Update checker skipped - set "
+            log.info("Update checker skipped - set "
                     + "'update_checker.modrinth_id' in config.yml.");
             return;
         }
@@ -57,6 +57,7 @@ public final class UpdateChecker {
     public String  getLatestVersion()  { return latestVersion; }
     public boolean isUpToDate()        { return upToDate; }
     public String  getCurrentVersion() { return currentVersion; }
+    public String  getProjectId()      { return projectId; }
     public String  getProjectUrl()     { return String.format(PROJECT_URL, encodePathSegment(projectId)); }
 
     /**
@@ -173,6 +174,7 @@ public final class UpdateChecker {
     }
 
     private void perform() {
+        if (!plugin.isEnabled()) return;
         try (HttpClient client = HttpClient.newBuilder()
                 .connectTimeout(Duration.ofSeconds(5))
                 .build()) {
@@ -187,26 +189,27 @@ public final class UpdateChecker {
 
             HttpResponse<String> response =
                     client.send(request, HttpResponse.BodyHandlers.ofString());
+            if (!plugin.isEnabled()) return;
 
             int status = response.statusCode();
             if (status == 404) {
-                log.warning("[AntiSeedCracker] Update checker: project '"
+                log.warning("Update checker: project '"
                         + projectId + "' not found on Modrinth.");
                 return;
             }
             if (status == 429) {
                 String reset = response.headers().firstValue("X-Ratelimit-Reset").orElse("?");
-                log.fine("[AntiSeedCracker] Update checker rate-limited by Modrinth (reset in " + reset + "s).");
+                log.fine("Update checker rate-limited by Modrinth (reset in " + reset + "s).");
                 return;
             }
             if (status != 200) {
-                log.fine("[AntiSeedCracker] Update checker: HTTP " + status);
+                log.fine("Update checker: HTTP " + status);
                 return;
             }
 
             JsonElement parsed = JsonParser.parseString(response.body());
             if (!parsed.isJsonArray()) {
-                log.fine("[AntiSeedCracker] Update checker: unexpected non-array JSON response.");
+                log.fine("Update checker: unexpected non-array JSON response.");
                 return;
             }
             JsonArray versions = parsed.getAsJsonArray();
@@ -217,7 +220,7 @@ public final class UpdateChecker {
 
             if (!isNewerVersion(latestVersion, currentVersion)) {
                 upToDate = true;
-                log.info("[AntiSeedCracker] Running latest version (v" + currentVersion + ").");
+                log.info("Running latest version (v" + currentVersion + ").");
             } else {
                 upToDate = false;
                 log.warning("================================================");
@@ -230,7 +233,7 @@ public final class UpdateChecker {
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
         } catch (Exception e) {
-            log.fine("[AntiSeedCracker] Update check failed: " + e.getMessage());
+            log.fine("Update check failed: " + e.getMessage());
         }
     }
 }

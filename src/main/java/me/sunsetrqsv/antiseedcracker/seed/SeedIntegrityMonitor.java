@@ -21,7 +21,7 @@ public final class SeedIntegrityMonitor {
             long current = world.getSeed();
             Long baseline = firstObservedSeed.putIfAbsent(world.getUID(), current);
             if (baseline != null && baseline != current) {
-                logger.warning("[AntiSeedCracker] Seed integrity drift detected for world '"
+                logger.warning("Seed integrity drift detected for world '"
                         + world.getName() + "' - generation seed changed after startup. "
                         + "AntiSeedCracker never mutates world seeds; another plugin or tool "
                         + "is modifying worldgen state.");

@@ -50,11 +50,11 @@ public final class GlobalSoundCoordInterceptor extends PacketListenerAbstract {
     public static final int EFFECT_ENDER_DRAGON_DEATH = 1028;
     public static final int EFFECT_END_PORTAL_OPEN    = 1038;
 
-    private static final int[] DEFAULT_FALLBACK_POS = new int[]{0, 64, 0};
     private static final int   MAX_WORLD_BORDER_COORD = 30_000_000;
+    private static final long  DEFAULT_FALLBACK_PACKED = packPos(0, 64, 0);
 
     private final AntiSeedCrackerPlugin plugin;
-    private final Map<UUID, int[]> cachedPlayerPos = new ConcurrentHashMap<>();
+    private final Map<UUID, Long> cachedPlayerPos = new ConcurrentHashMap<>();
     private final LongAdder spoofedPacketCount = new LongAdder();
 
     public GlobalSoundCoordInterceptor(AntiSeedCrackerPlugin plugin) {
@@ -64,14 +64,22 @@ public final class GlobalSoundCoordInterceptor extends PacketListenerAbstract {
 
     public void updatePlayerPosition(UUID uuid, int blockX, int blockY, int blockZ) {
         if (uuid != null) {
-            // Clamp to world border so PacketEvents SOUND_EFFECT fixed-point (x * 8) can never overflow int32.
-            cachedPlayerPos.put(uuid, new int[]{
+            cachedPlayerPos.put(uuid, packPos(
                     clampCoord(blockX),
-                    Math.max(-2048, Math.min(2048, blockY)),
-                    clampCoord(blockZ)
-            });
+                    Math.max(-2048, Math.min(2047, blockY)),
+                    clampCoord(blockZ)));
         }
     }
+
+    static long packPos(int x, int y, int z) {
+        return (((long) x & 0x3FFFFFFL) << 38)
+             | (((long) z & 0x3FFFFFFL) << 12)
+             | ((long) y & 0xFFFL);
+    }
+
+    static int unpackX(long packed) { return (int) (packed >> 38); }
+    static int unpackZ(long packed) { return (int) ((packed << 26) >> 38); }
+    static int unpackY(long packed) { return (int) ((packed << 52) >> 52); }
 
     static int clampCoord(int coord) {
         return Math.max(-MAX_WORLD_BORDER_COORD, Math.min(MAX_WORLD_BORDER_COORD, coord));
@@ -123,20 +131,24 @@ public final class GlobalSoundCoordInterceptor extends PacketListenerAbstract {
 
             User user = event.getUser();
             UUID uuid = user != null ? user.getUUID() : null;
-            int[] pos = resolveCachedPos(uuid);
+            long packed = resolveCachedPos(uuid);
+            int px = unpackX(packed), py = unpackY(packed), pz = unpackZ(packed);
             Vector3i origin = wrapper.getPosition();
             int maxDist = cfg.getThunderMaxUnspoofedDistance();
             if (!wrapper.isGlobalEvent() && origin != null
-                    && !exceedsHorizontalDistance(origin.getX(), origin.getZ(), pos[0], pos[2], maxDist)) {
+                    && !exceedsHorizontalDistance(origin.getX(), origin.getZ(), px, pz, maxDist)) {
                 event.setLastUsedWrapper(null);
                 return;
             }
 
-            wrapper.setPosition(new Vector3i(pos[0], pos[1], pos[2]));
+            wrapper.setPosition(new Vector3i(px, py, pz));
             event.markForReEncode(true);
             spoofedPacketCount.increment();
 
-            logSpoofedEvent(user, "EFFECT " + wrapper.getType() + " origin masked");
+            DatabaseManager db = plugin.getDatabaseManager();
+            if (db != null && cfg.isDatabaseLogEvents()) {
+                logSpoofedEvent(db, user, "EFFECT " + wrapper.getType() + " origin masked");
+            }
         } catch (Exception e) {
             event.setLastUsedWrapper(null);
             event.markForReEncode(false);
@@ -158,20 +170,24 @@ public final class GlobalSoundCoordInterceptor extends PacketListenerAbstract {
 
             User user = event.getUser();
             UUID uuid = user != null ? user.getUUID() : null;
-            int[] pos = resolveCachedPos(uuid);
+            long packed = resolveCachedPos(uuid);
+            int px = unpackX(packed), py = unpackY(packed), pz = unpackZ(packed);
             Vector3d origin = wrapper.getPosition();
             int maxDist = cfg.getThunderMaxUnspoofedDistance();
-            if (origin != null && !exceedsHorizontalDistance(origin.getX(), origin.getZ(), pos[0], pos[2], maxDist)) {
+            if (origin != null && !exceedsHorizontalDistance(origin.getX(), origin.getZ(), px, pz, maxDist)) {
                 event.setLastUsedWrapper(null);
                 return;
             }
 
             // PacketEvents WrapperPlayServerSoundEffect uses block-space Vector3d and multiplies by 8.0F on write.
-            wrapper.setPosition(new Vector3d(pos[0], pos[1], pos[2]));
-            // Randomize sound seed and pitch within vanilla thunder range [0.8, 1.0] to defeat cross-account strike fingerprinting.
+            wrapper.setPosition(new Vector3d(px, py, pz));
             ThreadLocalRandom rng = ThreadLocalRandom.current();
             wrapper.setSeed(rng.nextLong());
-            wrapper.setPitch(0.8f + rng.nextFloat() * 0.2f);
+            // Randomize pitch within vanilla thunder range [0.8, 1.0] only for lightning/trident thunder (not raid horns).
+            if (sound != null && sound.getSoundId() != null
+                    && isLightningPitchSoundKey(sound.getSoundId().getKey())) {
+                wrapper.setPitch(0.8f + rng.nextFloat() * 0.2f);
+            }
             event.markForReEncode(true);
             spoofedPacketCount.increment();
         } catch (Exception e) {
@@ -181,23 +197,19 @@ public final class GlobalSoundCoordInterceptor extends PacketListenerAbstract {
         }
     }
 
-    private int[] resolveCachedPos(UUID uuid) {
+    private long resolveCachedPos(UUID uuid) {
         if (uuid != null) {
-            int[] pos = cachedPlayerPos.get(uuid);
+            Long pos = cachedPlayerPos.get(uuid);
             if (pos != null) return pos;
         }
-        return DEFAULT_FALLBACK_POS;
+        return DEFAULT_FALLBACK_PACKED;
     }
 
-    private void logSpoofedEvent(User user, String detail) {
-        var cfg = plugin.getPluginConfig();
-        DatabaseManager db = plugin.getDatabaseManager();
-        if (db != null && cfg.isDatabaseLogEvents()) {
-            UUID uuid = user != null ? user.getUUID() : null;
-            String name = user != null && user.getName() != null ? user.getName() : "unknown";
-            db.logEvent(DatabaseManager.EventType.GLOBAL_SOUND_COORD_SPOOFED,
-                    uuid != null ? uuid.toString() : "", name, "global", detail);
-        }
+    private static void logSpoofedEvent(DatabaseManager db, User user, String detail) {
+        UUID uuid = user != null ? user.getUUID() : null;
+        String name = user != null && user.getName() != null ? user.getName() : "unknown";
+        db.logEvent(DatabaseManager.EventType.GLOBAL_SOUND_COORD_SPOOFED,
+                uuid != null ? uuid.toString() : "", name, "global", detail);
     }
 
     public static boolean isGlobalCoordEffect(int effectType) {
@@ -213,13 +225,25 @@ public final class GlobalSoundCoordInterceptor extends PacketListenerAbstract {
 
     public static boolean isThunderSoundKey(String key) {
         if (key == null) return false;
-        String lower = key.toLowerCase(Locale.ROOT);
-        int colon = lower.indexOf(':');
-        if (colon >= 0) lower = lower.substring(colon + 1);
-        return lower.equals("entity.lightning_bolt.thunder")
-                || lower.equals("entity.lightning.thunder")
-                || lower.equals("item.trident.thunder")
-                || lower.equals("event.raid.horn");
+        int start = key.indexOf(':') + 1;
+        int len = key.length() - start;
+        return matchesIgnoreCase(key, start, len, "entity.lightning_bolt.thunder")
+                || matchesIgnoreCase(key, start, len, "entity.lightning.thunder")
+                || matchesIgnoreCase(key, start, len, "item.trident.thunder")
+                || matchesIgnoreCase(key, start, len, "event.raid.horn");
+    }
+
+    public static boolean isLightningPitchSoundKey(String key) {
+        if (key == null) return false;
+        int start = key.indexOf(':') + 1;
+        int len = key.length() - start;
+        return matchesIgnoreCase(key, start, len, "entity.lightning_bolt.thunder")
+                || matchesIgnoreCase(key, start, len, "entity.lightning.thunder")
+                || matchesIgnoreCase(key, start, len, "item.trident.thunder");
+    }
+
+    private static boolean matchesIgnoreCase(String s, int offset, int len, String target) {
+        return len == target.length() && s.regionMatches(true, offset, target, 0, len);
     }
 
     public static boolean exceedsHorizontalDistance(double x1, double z1, double x2, double z2, int maxDist) {

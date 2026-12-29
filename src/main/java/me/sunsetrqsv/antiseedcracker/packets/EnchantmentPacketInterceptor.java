@@ -102,6 +102,8 @@ public final class EnchantmentPacketInterceptor extends PacketListenerAbstract {
     }
 
     private void handleOpenWindow(PacketSendEvent event, UUID uuid) {
+        var cfg = plugin.getPluginConfig();
+        if (!cfg.isEnchantmentRngEnabled() || !cfg.isMaskEnchantWindowProperty()) return;
         try {
             WrapperPlayServerOpenWindow wrapper = new WrapperPlayServerOpenWindow(event);
             int expectedTypeId = enchantmentMenuTypeId(event.getServerVersion());

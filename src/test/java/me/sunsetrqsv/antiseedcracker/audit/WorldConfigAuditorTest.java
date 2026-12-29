@@ -116,7 +116,7 @@ final class WorldConfigAuditorTest {
         assertTrue(after.featureSeedsVerifiedInWorld());
         assertEquals(2, after.featureSeedsInWorldCount());
         assertTrue(after.bedrockDatapackDetected());
-        assertEquals("A+", after.grade());
+        assertEquals("A", after.grade()); // sanitizer bypass + unobfuscated lodestone cap grade at A
     }
 
     @Test

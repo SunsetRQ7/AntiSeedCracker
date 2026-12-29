@@ -41,12 +41,12 @@ AntiSeedCracker closes these leaks while leaving normal Survival gameplay intact
 
 ## Test Suite
 
-Running `mvn clean verify` executes 20 JUnit 5 test suites with JaCoCo `0.8.16` coverage:
+Running `mvn clean verify` executes 21 JUnit 5 unit suites plus a Java 25 `ClassFile` shaded-JAR bytecode integration test (`ShadedJarIntegrityIT`) with JaCoCo `0.8.16` coverage:
 - `CryptoSecurityEmpiricalTest`: Strict Avalanche Criterion (SAC), monobit balance, byte-lane chi-squared, Bit Independence (BIC), 16,384-world collision resistance, and exhaustive 65,536-input `maskEnchantSeed` uniformity.
 - `CommandUtilFuzzTest`: 3,600 seeded cases covering bypass payloads, benign Survival commands, and 16 KB malformed inputs.
 - `StructureReconMonteCarloTest`: 2,000-trial simulation verifying `<= 0.5%` combined benign FPR across Elytra highways, ocean boating, and End City raiding vs `>= 98%` TPR on multi-type SeedCrackerX hoppers.
 - `ConcurrencyTortureTest`: 16-thread `CyclicBarrier` contention test across core components.
-- `StealthAntiOracleTest`, `ConfigDocConsistencyTest`, and `AuditRegressionTest`: anti-oracle parity, config/doc/license consistency, and regression coverage.
+- `StealthAntiOracleTest`, `ConfigDocConsistencyTest`, `AuditRegressionTest`, `SunriseEditionTest`, and `ShadedJarIntegrityIT`: anti-oracle parity, config/doc/license consistency, regression coverage, and shaded-JAR bytecode relocation verification.
 
 ## Requirements
 
@@ -71,7 +71,7 @@ Running `mvn clean verify` executes 20 JUnit 5 test suites with JaCoCo `0.8.16` 
 mvn clean verify
 ```
 
-The shaded plugin JAR is written to `target/AntiSeedCracker-6.3.0.jar` and the JaCoCo coverage report is written to `target/site/jacoco/`.
+The shaded plugin JAR is written to `target/AntiSeedCracker-6.4.0.jar` and the JaCoCo coverage report is written to `target/site/jacoco/`.
 
 ## License
 

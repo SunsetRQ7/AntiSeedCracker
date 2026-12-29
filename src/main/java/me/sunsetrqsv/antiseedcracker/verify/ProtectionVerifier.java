@@ -306,7 +306,8 @@ public final class ProtectionVerifier {
                     Status.FAIL, EvidenceSource.RUNTIME_PROBE, elapsedMicros(t0),
                     "Enabled in config, but PacketEvents or SeedManager is unavailable.");
         }
-        boolean matchCamp = MapSeedInterceptor.isStructureDecorationName("minecraft:abandoned_camp");
+        boolean matchCamp = MapSeedInterceptor.isStructureDecorationName("minecraft:abandoned_camp")
+                && MapSeedInterceptor.isStructureDecorationName("minecraft:abandoned_camp_pale_garden");
         double fakeX = MapSeedInterceptor.fakeWorldCoord(seedManager.getSessionSalt(), 42, "MANSION", 1234.0, -5678.0, false);
         if (!matchCamp || fakeX == 1234.0) {
             return new CheckResult("explorer_map_scrubber", "Explorer Map Scrubber",
@@ -348,7 +349,9 @@ public final class ProtectionVerifier {
         );
         ReconEvaluation highwayEval = StructureReconMonitor.evaluateVisits(highway, 0, 0);
         ReconEvaluation hopperEval  = StructureReconMonitor.evaluateVisits(hopper, 0, 0);
-        if (highwayEval.tier() != ReconTier.NORMAL || hopperEval.tier() != ReconTier.SUSPICIOUS) {
+        boolean campCanonicalOk = "abandoned_camp".equals(
+                StructureReconMonitor.canonicalStructureCategory("minecraft:abandoned_camp_dappled_forest"));
+        if (!campCanonicalOk || highwayEval.tier() != ReconTier.NORMAL || hopperEval.tier() != ReconTier.SUSPICIOUS) {
             return new CheckResult("structure_recon_monitor", "Structure Recon Monitor",
                     Status.FAIL, EvidenceSource.RUNTIME_PROBE, elapsedMicros(t0),
                     "Recon 2.0 calibration mismatch (highway=" + highwayEval.tier()

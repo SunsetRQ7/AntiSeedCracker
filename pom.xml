@@ -6,11 +6,11 @@
 
     <groupId>me.sunsetrqsv</groupId>
     <artifactId>AntiSeedCracker</artifactId>
-    <version>6.3.0</version>
+    <version>6.4.0</version>
     <packaging>jar</packaging>
 
     <name>AntiSeedCracker</name>
-    <description>World-seed protection, runtime verification, public API, and server config auditing for Paper, Purpur, and Folia 26.1-26.4.1</description>
+    <description>World-seed protection, runtime verification, public API, and server config auditing for Paper, Purpur, Folia, Leaf, and Canvas 26.1-26.4.1</description>
     <url>https://github.com/SunsetRQ7/AntiSeedCracker</url>
 
     <developers>
@@ -138,6 +138,25 @@
             </plugin>
 
             <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-failsafe-plugin</artifactId>
+                <version>3.6.1</version>
+                <configuration>
+                    <systemPropertyVariables>
+                        <shaded.jar>${project.build.directory}/${project.build.finalName}.jar</shaded.jar>
+                    </systemPropertyVariables>
+                </configuration>
+                <executions>
+                    <execution>
+                        <goals>
+                            <goal>integration-test</goal>
+                            <goal>verify</goal>
+                        </goals>
+                    </execution>
+                </executions>
+            </plugin>
+
+            <plugin>
                 <groupId>org.jacoco</groupId>
                 <artifactId>jacoco-maven-plugin</artifactId>
                 <version>0.8.16</version>
@@ -184,16 +203,11 @@
                             <shadedPattern>me.sunsetrqsv.antiseedcracker.lib.examination</shadedPattern>
                         </relocation>
                         <relocation>
-                            <pattern>net.kyori.option</pattern>
-                            <shadedPattern>me.sunsetrqsv.antiseedcracker.lib.option</shadedPattern>
-                        </relocation>
-                        <relocation>
-                            <pattern>net.kyori.adventure.text.serializer</pattern>
-                            <shadedPattern>me.sunsetrqsv.antiseedcracker.lib.adventure.serializer</shadedPattern>
-                        </relocation>
-                        <relocation>
                             <pattern>net.kyori.adventure.nbt</pattern>
                             <shadedPattern>me.sunsetrqsv.antiseedcracker.lib.adventure.nbt</shadedPattern>
+                            <excludes>
+                                <exclude>net.kyori.adventure.nbt.api.**</exclude>
+                            </excludes>
                         </relocation>
                         <relocation>
                             <pattern>org.bstats</pattern>

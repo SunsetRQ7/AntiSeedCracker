@@ -81,6 +81,8 @@ treasure_map_protection:
   scrub_item_components: true
   scrub_merchant_offers: true
   scrub_entity_metadata: true
+  # Opt-in: wipes terrain pixels on matched structure explorer maps to prevent coastal/biome-contour matching.
+  scrub_map_pixels: false
 
 update_checker:
   enabled: true

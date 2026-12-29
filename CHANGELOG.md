@@ -1,5 +1,32 @@
 # Changelog
 
+## [6.4.0] - 2026-12-29 (Sunrise Edition)
+
+### Security & Anti-Oracle Hardening
+- Fixed `WorldConfigAuditor` Paper `26.4+` manual `structure-seeds.structure-sets` validation to verify that each configured salt actually differs from its vanilla default (including `minecraft:abandoned_camp: 91231127`) instead of counting key count alone, and capped the audit grade at `A` when `paper-global.yml` has sanitizer bypasses or unobfuscated `minecraft:lodestone_tracker`.
+- Fixed `StructureReconMonitor` structure resolution on MC `26.3+` to support `#tag` entries and prefix-expand biome-split families such as `abandoned_camp` into all 18 `minecraft:abandoned_camp_*` entries with zero startup warnings, collapsing all variants into one canonical `abandoned_camp` category.
+- Preserved vanilla pitch on distant `minecraft:event.raid.horn` packets in `GlobalSoundCoordInterceptor` (while continuing to mask position and `seed`), eliminating a potential audio-tell fingerprint.
+- Added `#tag` validation for `/locate poi` against `RegistryKey.POINT_OF_INTEREST_TYPE` in `PlayerSessionListener`.
+- Expanded `MapSeedInterceptor` structure-decoration matching (`IGLOO`, `SHIPWRECK`, `TRAIL_RUINS`, `BURIED_TREASURE`) with a bounded lookup cache and added an opt-in `treasure_map_protection.scrub_map_pixels` setting (`/asc toggle mappixels`) to wipe terrain pixels on matched explorer maps.
+
+### Runtime Resilience & Lifecycle
+- Pre-validated `config.yml` syntax before applying `/asc reload` or `/asc toggle`: malformed YAML is refused with a clear warning while keeping the active configuration and listeners running.
+- Rate-limited `UpdateChecker` across reloads (10-minute cooldown per project ID) so rapid reloads no longer spawn duplicate async HTTP checks.
+- Guarded `DatabaseManager.getStats()`, `getRecentEvents()`, and `pruneOldEvents()` against a missing `logs/` directory so deleting `plugins/AntiSeedCracker/logs/` at runtime never produces warning spam.
+- Added native platform detection for `Canvas (Folia)` and `Leaf` in `PlatformUtil`, and stripped duplicate `[AntiSeedCracker]` logger prefixes across 11 classes.
+
+### JVM & Netty Performance
+- Eliminated per-packet allocations across hot paths: packed `long` player coordinates and allocation-free sound-key matching in `GlobalSoundCoordInterceptor`, `ThreadLocal<Mac>` + bit-shift `long` decoding in `SeedManager`, `LogEntry` record queue + reusable writer `StringBuilder` in `DatabaseManager`, disabled-feature fast return on `OPEN_WINDOW` in `EnchantmentPacketInterceptor`, deferred inventory checks in `StructureReconMonitor`, single-pass `CommandUtil.normalizeRoot`, and expired-only cooldown eviction in `DiagnosticReportGenerator` and `AdminCommand`.
+
+### Verification & Build
+- Added `ShadedJarIntegrityIT` (`maven-failsafe-plugin` + Java 25 `java.lang.classfile.ClassFile` API) to verify every relocated class reference inside the final shaded JAR during `mvn verify`, plus `SunriseEditionTest` covering all 6.4.0 fixes.
+
+## [6.3.1] - 2026-12-29
+
+### Bug Fixes
+- Fixed a fatal startup `NoClassDefFoundError` (`BinaryTagHolder`) in `pom.xml` shading where relocating `net.kyori.adventure.nbt` rewrote PacketEvents references to Paper's `net.kyori.adventure.nbt.api.BinaryTagHolder` (which lives in `adventure-api`, not `adventure-nbt`). Excluded `net.kyori.adventure.nbt.api.**` from relocation and removed unused relocations for `provided` Adventure packages (`net.kyori.option`, `net.kyori.adventure.text.serializer`).
+- Guarded `UpdateChecker` against logging after plugin disable and removed the duplicate `[AntiSeedCracker]` logger prefix.
+
 ## [6.3.0] - 2026-12-29
 
 ### Security & Stealth
