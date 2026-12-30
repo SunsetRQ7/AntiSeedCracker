@@ -3,8 +3,13 @@ package me.sunsetrqsv.antiseedcracker.seed;
 import org.bukkit.Location;
 import org.bukkit.entity.Player;
 
+import me.sunsetrqsv.antiseedcracker.math.QuantumKinematics;
+
+import javax.crypto.KDF;
 import javax.crypto.Mac;
+import javax.crypto.spec.HKDFParameterSpec;
 import javax.crypto.spec.SecretKeySpec;
+import java.security.MessageDigest;
 import java.io.File;
 import java.io.IOException;
 import java.nio.ByteBuffer;
@@ -48,17 +53,23 @@ public final class SeedManager {
     private final ConcurrentHashMap<String, Long> groupStealthSeeds = new ConcurrentHashMap<>();
 
     private final byte[] secretKey;
+    private final byte[] dpSubkey;
+    private final boolean hkdfSha512Active;
     private final long sessionSalt;
     private final long stealthHashedSeed;
 
     public SeedManager() {
         this.secretKey = generateSecretBytes();
+        this.hkdfSha512Active = probeHkdfSha512();
+        this.dpSubkey = derivePostQuantumSubkey("dp-noise:v645");
         this.sessionSalt = deriveLong(secretKey, "session-salt");
         this.stealthHashedSeed = deriveLong(secretKey, "stealth-hashed-seed");
     }
 
     public SeedManager(File dataFolder, Logger logger) {
         this.secretKey = loadOrCreateSecretKey(dataFolder, logger);
+        this.hkdfSha512Active = probeHkdfSha512();
+        this.dpSubkey = derivePostQuantumSubkey("dp-noise:v645");
         this.sessionSalt = deriveLong(secretKey, "session-salt");
         this.stealthHashedSeed = deriveLong(secretKey, "stealth-hashed-seed");
     }
@@ -223,6 +234,60 @@ public final class SeedManager {
 
     public long generateEphemeralSeed() {
         return nextMixedLong();
+    }
+
+
+    private static boolean probeHkdfSha512() {
+        try {
+            KDF.getInstance("HKDF-SHA512");
+            return true;
+        } catch (GeneralSecurityException e) {
+            return false;
+        }
+    }
+
+    public boolean isHkdfSha512Active() {
+        return hkdfSha512Active;
+    }
+
+    /**
+     * Derives a 256-bit post-quantum / Grover-resistant (>=128-bit PQ security margin)
+     * domain-separated subkey using Java 25 JEP 510 {@code HKDF-SHA512} (falling back to
+     * keyed {@code SHA3-256} if the provider is unavailable).
+     */
+    public byte[] derivePostQuantumSubkey(String domain) {
+        String safeDomain = "antiseedcracker:pq:" + (domain != null ? domain : "default");
+        byte[] info = safeDomain.getBytes(StandardCharsets.UTF_8);
+        if (hkdfSha512Active) {
+            try {
+                KDF hkdf = KDF.getInstance("HKDF-SHA512");
+                byte[] salt = MessageDigest.getInstance("SHA3-256").digest(info);
+                return hkdf.deriveData(
+                        HKDFParameterSpec.ofExtract()
+                                .addIKM(secretKey)
+                                .addSalt(salt)
+                                .thenExpand(info, 32));
+            } catch (GeneralSecurityException ignored) {
+                // Fall through to SHA3-256 keyed sponge derivation.
+            }
+        }
+        try {
+            MessageDigest sha3 = MessageDigest.getInstance("SHA3-256");
+            sha3.update(secretKey);
+            sha3.update(info);
+            return sha3.digest();
+        } catch (GeneralSecurityException e) {
+            return deriveDigest(secretKey, safeDomain);
+        }
+    }
+
+    /**
+     * Returns a deterministic {@code (ε, 0)}-Differential Privacy discrete Laplace integer offset
+     * keyed to the server's post-quantum DP subkey and spatial context, preventing {@code 1/M}
+     * averaging attacks across repeated queries.
+     */
+    public int deriveDeterministicDpOffset(String context, double scaleB, int maxClamp) {
+        return QuantumKinematics.sampleDeterministicDiscreteLaplace(dpSubkey, context, scaleB, maxClamp);
     }
 
     public long getSessionSalt() {

@@ -1,18 +1,19 @@
 package me.sunsetrqsv.antiseedcracker.listeners;
 
 import com.destroystokyo.paper.event.player.PlayerPostRespawnEvent;
-import io.papermc.paper.registry.RegistryAccess;
-import io.papermc.paper.registry.RegistryKey;
 import me.sunsetrqsv.antiseedcracker.AntiSeedCrackerPlugin;
 import me.sunsetrqsv.antiseedcracker.database.DatabaseManager;
+import me.sunsetrqsv.antiseedcracker.scheduler.FoliaSchedulerUtil;
+import me.sunsetrqsv.antiseedcracker.ui.ChatTheme;
 import me.sunsetrqsv.antiseedcracker.util.CommandUtil;
+import me.sunsetrqsv.antiseedcracker.util.PaperCompatBridge;
+import me.sunsetrqsv.antiseedcracker.util.PlatformUtil;
 import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.event.ClickEvent;
 import net.kyori.adventure.text.event.HoverEvent;
 import net.kyori.adventure.text.format.NamedTextColor;
 import org.bukkit.Bukkit;
 import org.bukkit.Location;
-import org.bukkit.NamespacedKey;
 import org.bukkit.entity.Player;
 import org.bukkit.event.EventHandler;
 import org.bukkit.event.EventPriority;
@@ -24,6 +25,7 @@ import org.bukkit.event.player.PlayerJoinEvent;
 import org.bukkit.event.player.PlayerKickEvent;
 import org.bukkit.event.player.PlayerMoveEvent;
 import org.bukkit.event.player.PlayerQuitEvent;
+import org.bukkit.event.player.PlayerRespawnEvent;
 import org.bukkit.event.player.PlayerTeleportEvent;
 import org.bukkit.event.world.WorldUnloadEvent;
 
@@ -46,10 +48,16 @@ public final class PlayerSessionListener implements Listener {
 
     public record LocateQuery(String kind, String target) {}
 
+    private static final boolean HAS_POST_RESPAWN =
+            PlatformUtil.classExists("com.destroystokyo.paper.event.player.PlayerPostRespawnEvent");
+
     private final AntiSeedCrackerPlugin plugin;
+    private final Listener respawnBridge;
 
     public PlayerSessionListener(AntiSeedCrackerPlugin plugin) {
         this.plugin = plugin;
+        this.respawnBridge = HAS_POST_RESPAWN ? new PaperPostRespawnBridge(this) : new BukkitRespawnBridge(this);
+        plugin.getServer().getPluginManager().registerEvents(respawnBridge, plugin);
     }
 
     @EventHandler(priority = EventPriority.MONITOR)
@@ -62,9 +70,12 @@ public final class PlayerSessionListener implements Listener {
         syncCachedPosition(event.getPlayer(), event.getTo());
     }
 
-    @EventHandler(priority = EventPriority.MONITOR)
-    public void onPlayerPostRespawn(PlayerPostRespawnEvent event) {
-        syncCachedPosition(event.getPlayer(), event.getRespawnedLocation());
+    void handlePostRespawn(Player p, Location loc) {
+        if (p == null) return;
+        syncCachedPosition(p, loc != null ? loc : p.getLocation());
+        if (plugin.getAntiEspInterceptor() != null) {
+            plugin.getAntiEspInterceptor().registerPlayerEntityId(p.getUniqueId(), p.getEntityId());
+        }
     }
 
     @EventHandler(priority = EventPriority.MONITOR)
@@ -74,9 +85,14 @@ public final class PlayerSessionListener implements Listener {
 
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
     public void onPlayerMove(PlayerMoveEvent event) {
-        if (!event.hasChangedBlock()) return;
         Location from = event.getFrom();
         Location to = event.getTo();
+        if (to == null) return;
+        if (from.getBlockX() == to.getBlockX()
+                && from.getBlockY() == to.getBlockY()
+                && from.getBlockZ() == to.getBlockZ()) {
+            return;
+        }
         if ((from.getBlockX() >> 4) == (to.getBlockX() >> 4)
                 && (from.getBlockZ() >> 4) == (to.getBlockZ() >> 4)) {
             return;
@@ -101,6 +117,9 @@ public final class PlayerSessionListener implements Listener {
         }
         if (plugin.getGlobalSoundCoordInterceptor() != null) {
             plugin.getGlobalSoundCoordInterceptor().removePlayer(uuid);
+        }
+        if (plugin.getAntiEspInterceptor() != null) {
+            plugin.getAntiEspInterceptor().removePlayer(uuid);
         }
         if (plugin.getEnchantmentRngProtector() != null) {
             plugin.getEnchantmentRngProtector().removePlayer(uuid);
@@ -136,6 +155,9 @@ public final class PlayerSessionListener implements Listener {
     public void initPlayer(Player player) {
         plugin.getSeedManager().getOrCreateFakeSeed(player.getUniqueId());
         syncCachedPosition(player, player.getLocation());
+        if (plugin.getAntiEspInterceptor() != null) {
+            plugin.getAntiEspInterceptor().registerPlayerEntityId(player.getUniqueId(), player.getEntityId());
+        }
 
         if (!plugin.getSeedManager().hasFakeStronghold(player.getUniqueId())) {
             plugin.getSeedManager().assignFakeStronghold(
@@ -272,37 +294,7 @@ public final class PlayerSessionListener implements Listener {
             if (Bukkit.getServer() == null) {
                 return true;
             }
-            if (target.startsWith("#")) {
-                NamespacedKey tagKey = NamespacedKey.fromString(target.substring(1));
-                if (tagKey == null) return false;
-                // Only validate real tags against Bukkit's registry access when available.
-                return switch (query.kind()) {
-                    case "structure" -> {
-                        var tk = io.papermc.paper.registry.tag.TagKey.create(RegistryKey.STRUCTURE, tagKey);
-                        yield RegistryAccess.registryAccess().getRegistry(RegistryKey.STRUCTURE).hasTag(tk);
-                    }
-                    case "biome" -> {
-                        var tk = io.papermc.paper.registry.tag.TagKey.create(RegistryKey.BIOME, tagKey);
-                        yield RegistryAccess.registryAccess().getRegistry(RegistryKey.BIOME).hasTag(tk);
-                    }
-                    case "poi" -> {
-                        var tk = io.papermc.paper.registry.tag.TagKey.create(RegistryKey.POINT_OF_INTEREST_TYPE, tagKey);
-                        yield RegistryAccess.registryAccess().getRegistry(RegistryKey.POINT_OF_INTEREST_TYPE).hasTag(tk);
-                    }
-                    default -> false;
-                };
-            }
-            NamespacedKey key = NamespacedKey.fromString(target);
-            if (key == null) return false;
-            return switch (query.kind()) {
-                case "structure" -> RegistryAccess.registryAccess()
-                        .getRegistry(RegistryKey.STRUCTURE).get(key) != null;
-                case "biome" -> RegistryAccess.registryAccess()
-                        .getRegistry(RegistryKey.BIOME).get(key) != null;
-                case "poi" -> RegistryAccess.registryAccess()
-                        .getRegistry(RegistryKey.POINT_OF_INTEREST_TYPE).get(key) != null;
-                default -> false;
-            };
+            return PaperCompatBridge.isRegisteredLocateTarget(query.kind(), target);
         } catch (Throwable ignored) {
             return true;
         }
@@ -345,5 +337,30 @@ public final class PlayerSessionListener implements Listener {
 
     public void unregister() {
         HandlerList.unregisterAll(this);
+        if (respawnBridge != null) {
+            HandlerList.unregisterAll(respawnBridge);
+        }
+    }
+
+    private static final class PaperPostRespawnBridge implements Listener {
+        private final PlayerSessionListener owner;
+        PaperPostRespawnBridge(PlayerSessionListener owner) { this.owner = owner; }
+
+        @EventHandler(priority = EventPriority.MONITOR)
+        public void onPlayerPostRespawn(PlayerPostRespawnEvent event) {
+            owner.handlePostRespawn(event.getPlayer(), event.getRespawnedLocation());
+        }
+    }
+
+    private static final class BukkitRespawnBridge implements Listener {
+        private final PlayerSessionListener owner;
+        BukkitRespawnBridge(PlayerSessionListener owner) { this.owner = owner; }
+
+        @EventHandler(priority = EventPriority.MONITOR)
+        public void onPlayerRespawn(PlayerRespawnEvent event) {
+            Player player = event.getPlayer();
+            Location loc = event.getRespawnLocation();
+            FoliaSchedulerUtil.runForEntityDelayed(owner.plugin, player, () -> owner.handlePostRespawn(player, loc), 1L);
+        }
     }
 }

@@ -1,12 +1,10 @@
 package me.sunsetrqsv.antiseedcracker.listeners;
 
-import io.papermc.paper.registry.RegistryAccess;
-import io.papermc.paper.registry.RegistryKey;
-import io.papermc.paper.registry.TypedKey;
-import io.papermc.paper.registry.tag.TagKey;
 import me.sunsetrqsv.antiseedcracker.AntiSeedCrackerPlugin;
 import me.sunsetrqsv.antiseedcracker.api.event.ReconAlertEvent;
 import me.sunsetrqsv.antiseedcracker.database.DatabaseManager;
+import me.sunsetrqsv.antiseedcracker.math.QuantumKinematics;
+import me.sunsetrqsv.antiseedcracker.util.PaperCompatBridge;
 import org.bukkit.Bukkit;
 import org.bukkit.Chunk;
 import org.bukkit.GameMode;
@@ -16,6 +14,8 @@ import org.bukkit.Registry;
 import org.bukkit.World;
 import org.bukkit.entity.Player;
 import org.bukkit.event.EventHandler;
+import org.bukkit.event.block.BlockBreakEvent;
+import org.bukkit.event.inventory.InventoryOpenEvent;
 import org.bukkit.event.EventPriority;
 import org.bukkit.event.HandlerList;
 import org.bukkit.event.Listener;
@@ -27,6 +27,7 @@ import org.bukkit.generator.structure.GeneratedStructure;
 import org.bukkit.generator.structure.Structure;
 import org.bukkit.inventory.ItemStack;
 import org.bukkit.inventory.PlayerInventory;
+import org.bukkit.inventory.meta.MapMeta;
 import org.bukkit.util.BoundingBox;
 
 import java.util.ArrayDeque;
@@ -35,6 +36,7 @@ import java.util.Collection;
 import java.util.Deque;
 import java.util.HashSet;
 import java.util.Iterator;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
@@ -102,19 +104,50 @@ public final class StructureReconMonitor implements Listener {
             int teleportGraces
     ) {}
 
+    public enum ConfidenceBand {
+        LOW,
+        MEDIUM,
+        HIGH,
+        CRITICAL
+    }
+
+    public record QuantumPhysicsProfile(
+            double renyiH2Normalized,
+            double qjsdTopology,
+            double schnakenbergSigmaStep,
+            double taMsdAlpha,
+            double vacfLag1,
+            double circularRBar,
+            double rayleighPValue,
+            int structureInteractions,
+            boolean touchAndGoSignature,
+            ConfidenceBand confidenceBand,
+            String narrative,
+            String recommendedAction
+    ) {}
+
     public record PlayerInspectSnapshot(
             UUID playerId,
             String playerName,
             long capturedAtMs,
             int totalAlerts,
             boolean online,
-            ReconEvaluation evaluation
-    ) {}
+            ReconEvaluation evaluation,
+            QuantumPhysicsProfile quantumProfile
+    ) {
+        public PlayerInspectSnapshot(UUID playerId, String playerName, long capturedAtMs,
+                                     int totalAlerts, boolean online, ReconEvaluation evaluation) {
+            this(playerId, playerName, capturedAtMs, totalAlerts, online, evaluation,
+                    evaluateQuantumPhysics(List.of(), evaluation, 0));
+        }
+    }
 
     private static final int  MAX_VISITED_PER_PLAYER       = 512;
     private static final int  MAX_HISTORY_PER_PLAYER       = 64;
     private static final int  MAX_CACHED_CHUNKS_PER_WORLD  = 16_384;
     private static final int  MAX_OFFLINE_SNAPSHOTS        = 128;
+    private static final int  MAX_TRACKED_PLAYERS          = 512;
+    private static final int  MAX_MAP_DISCOUNTED_VISITS    = 3;
     private static final long OFFLINE_SNAPSHOT_TTL_MS      = 15L * 60L * 1000L;
     private static final int  NETHER_ROOF_Y                = 128;
     private static final double MAX_CONTINUOUS_STEP_BLOCKS = 32.0;
@@ -129,15 +162,19 @@ public final class StructureReconMonitor implements Listener {
     private final Map<UUID, Deque<VisitSample>>           visitHistory      = new ConcurrentHashMap<>();
     private final Map<UUID, Long>                         lastAlertMs       = new ConcurrentHashMap<>();
     private final Map<UUID, Long>                         teleportGraceEnd  = new ConcurrentHashMap<>();
+    private final Map<UUID, Long>                         kinematicsGraceEnd = new ConcurrentHashMap<>();
+    private final Map<UUID, Long>                         lastSeenMs        = new ConcurrentHashMap<>();
+    private final Map<UUID, AtomicInteger>                mapDiscountCounts = new ConcurrentHashMap<>();
     private final Map<UUID, AtomicInteger>                navDiscountCounts = new ConcurrentHashMap<>();
     private final Map<UUID, AtomicInteger>                tpGraceCounts     = new ConcurrentHashMap<>();
     private final Map<UUID, AtomicInteger>                alertCounts       = new ConcurrentHashMap<>();
+    private final Map<UUID, AtomicInteger>                interactionCounts = new ConcurrentHashMap<>();
     private final Map<UUID, PlayerInspectSnapshot>        latestSnapshots   = new ConcurrentHashMap<>();
     private final Map<UUID, Map<Long, List<StructureId>>> chunkCache        = new ConcurrentHashMap<>();
 
     public StructureReconMonitor(AntiSeedCrackerPlugin plugin) {
         this.plugin = plugin;
-        this.structureRegistry = RegistryAccess.registryAccess().getRegistry(RegistryKey.STRUCTURE);
+        this.structureRegistry = PaperCompatBridge.getStructureRegistry();
         this.trackedStructures = resolveTrackedStructures(
                 plugin, structureRegistry, plugin.getPluginConfig().getStructureReconTrackedStructures());
     }
@@ -149,11 +186,15 @@ public final class StructureReconMonitor implements Listener {
             String raw = name.trim().toLowerCase(Locale.ROOT);
             if (raw.isEmpty()) continue;
             boolean explicitTag = raw.startsWith("#");
-            String key = explicitTag ? raw.substring(1) : raw;
-            if (key.contains(":")) key = key.substring(key.indexOf(':') + 1);
-            if (key.isEmpty()) continue;
+            String keyStr = explicitTag ? raw.substring(1) : raw;
+            if (keyStr.isEmpty()) continue;
 
-            NamespacedKey nsKey = NamespacedKey.minecraft(key);
+            NamespacedKey nsKey = NamespacedKey.fromString(keyStr);
+            if (nsKey == null) {
+                plugin.getLogger().warning("Invalid tracked structure key '" + name + "', skipping.");
+                continue;
+            }
+            String key = nsKey.getKey();
             if (!explicitTag) {
                 Structure direct = registry.get(nsKey);
                 if (direct != null) {
@@ -164,18 +205,10 @@ public final class StructureReconMonitor implements Listener {
 
             // Try structure tag resolution (e.g. #minecraft:abandoned_camp or bare abandoned_camp on MC 26.3+).
             boolean matchedAny = false;
-            try {
-                TagKey<Structure> tagKey = TagKey.create(RegistryKey.STRUCTURE, nsKey);
-                if (registry.hasTag(tagKey)) {
-                    for (TypedKey<Structure> member : registry.getTag(tagKey)) {
-                        Structure resolved = registry.get(member.key());
-                        if (resolved != null) {
-                            set.add(resolved);
-                            matchedAny = true;
-                        }
-                    }
-                }
-            } catch (Throwable ignored) { }
+            for (Structure resolved : PaperCompatBridge.resolveStructureTag(registry, nsKey)) {
+                set.add(resolved);
+                matchedAny = true;
+            }
 
             // Fallback: prefix expansion for biome-split structure families (e.g. abandoned_camp -> abandoned_camp_*).
             if (!matchedAny && !explicitTag) {
@@ -208,28 +241,36 @@ public final class StructureReconMonitor implements Listener {
         if (graceSec <= 0) return;
 
         TeleportCause cause = event.getCause();
+        UUID uuid = event.getPlayer().getUniqueId();
+        long until = System.currentTimeMillis() + (graceSec * 1000L);
         if (cause == TeleportCause.NETHER_PORTAL
                 || cause == TeleportCause.END_PORTAL
                 || cause == TeleportCause.END_GATEWAY
-                || cause == TeleportCause.CONSUMABLE_EFFECT
-                || cause == TeleportCause.ENDER_PEARL
                 || cause == TeleportCause.COMMAND
                 || cause == TeleportCause.PLUGIN) {
-            UUID uuid = event.getPlayer().getUniqueId();
-            teleportGraceEnd.put(uuid, System.currentTimeMillis() + (graceSec * 1000L));
+            teleportGraceEnd.put(uuid, until);
+            tpGraceCounts.computeIfAbsent(uuid, k -> new AtomicInteger()).incrementAndGet();
+        } else if (cause == TeleportCause.ENDER_PEARL
+                || cause == TeleportCause.CONSUMABLE_EFFECT) {
+            // Pearl/Chorus still records structure visits (blocks pearl-hopping bypass) while softening kinematics jump.
+            kinematicsGraceEnd.put(uuid, until);
             tpGraceCounts.computeIfAbsent(uuid, k -> new AtomicInteger()).incrementAndGet();
         }
     }
 
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
     public void onMove(PlayerMoveEvent event) {
-        if (!event.hasChangedBlock()) return;
+        var from = event.getFrom();
+        var to   = event.getTo();
+        if (to == null) return;
+        if (from.getBlockX() == to.getBlockX()
+                && from.getBlockY() == to.getBlockY()
+                && from.getBlockZ() == to.getBlockZ()) {
+            return;
+        }
 
         var cfg = plugin.getPluginConfig();
         if (!cfg.isStructureReconMonitorEnabled()) return;
-
-        var from = event.getFrom();
-        var to   = event.getTo();
         World toWorld = to.getWorld();
         if (toWorld == null || from.getWorld() != toWorld) return;
 
@@ -256,8 +297,10 @@ public final class StructureReconMonitor implements Listener {
         }
 
         UUID uuid = player.getUniqueId();
+        long moveNow = System.currentTimeMillis();
+        lastSeenMs.put(uuid, moveNow);
         Long graceUntil = teleportGraceEnd.get(uuid);
-        if (graceUntil != null && System.currentTimeMillis() < graceUntil) return;
+        if (graceUntil != null && moveNow < graceUntil) return;
 
         UUID worldUid = toWorld.getUID();
         long chunkKey = packChunkKey(toChunkX, toChunkZ);
@@ -266,7 +309,7 @@ public final class StructureReconMonitor implements Listener {
                 worldUid, k -> new ConcurrentHashMap<>());
         List<StructureId> found = worldCache.get(chunkKey);
         if (found == null) {
-            if (!Bukkit.isOwnedByCurrentRegion(to)) return;
+            if (!PaperCompatBridge.isOwnedByCurrentRegion(to)) return;
             if (!toWorld.isChunkLoaded(toChunkX, toChunkZ)) return;
             Chunk chunk = to.getChunk();
             Collection<GeneratedStructure> structures;
@@ -331,9 +374,14 @@ public final class StructureReconMonitor implements Listener {
         synchronized (history) {
             for (StructureId id : newlyVisited) {
                 String canonical = canonicalStructureCategory(id.structureKey());
-                double mult = holdingMap ? 0.5 : 1.0;
+                double mult = 1.0;
                 if (holdingMap) {
-                    navDiscountCounts.computeIfAbsent(uuid, k -> new AtomicInteger()).incrementAndGet();
+                    int used = mapDiscountCounts.computeIfAbsent(uuid, k -> new AtomicInteger()).get();
+                    if (used < MAX_MAP_DISCOUNTED_VISITS) {
+                        mult = 0.5;
+                        mapDiscountCounts.get(uuid).incrementAndGet();
+                        navDiscountCounts.computeIfAbsent(uuid, k -> new AtomicInteger()).incrementAndGet();
+                    }
                 }
                 history.addLast(new VisitSample(
                         now,
@@ -354,10 +402,13 @@ public final class StructureReconMonitor implements Listener {
 
             int navDiscounts = readCounter(navDiscountCounts, uuid);
             int tpGraces = readCounter(tpGraceCounts, uuid);
-            ReconEvaluation eval = evaluateVisits(new ArrayList<>(history), navDiscounts, tpGraces);
+            int interactions = readCounter(interactionCounts, uuid);
+            List<VisitSample> snapshotVisits = new ArrayList<>(history);
+            ReconEvaluation eval = evaluateVisits(snapshotVisits, navDiscounts, tpGraces);
+            QuantumPhysicsProfile qp = evaluateQuantumPhysics(snapshotVisits, eval, interactions);
 
             int currentAlerts = readCounter(alertCounts, uuid);
-            storeSnapshot(uuid, player.getName(), now, currentAlerts, true, eval);
+            storeSnapshot(uuid, player.getName(), now, currentAlerts, true, eval, qp);
 
             boolean meetsConfigGates = eval.visitCount() >= threshold
                     && eval.distinctTypes() >= minDistinctTypes;
@@ -366,7 +417,7 @@ public final class StructureReconMonitor implements Listener {
                 if (prevAlert == null || (now - prevAlert) >= cooldownMs) {
                     lastAlertMs.put(uuid, now);
                     int updatedAlerts = alertCounts.computeIfAbsent(uuid, k -> new AtomicInteger()).incrementAndGet();
-                    storeSnapshot(uuid, player.getName(), now, updatedAlerts, true, eval);
+                    storeSnapshot(uuid, player.getName(), now, updatedAlerts, true, eval, qp);
                     history.clear();
                     flaggedEval = eval;
                 }
@@ -374,6 +425,26 @@ public final class StructureReconMonitor implements Listener {
         }
         if (flaggedEval != null) {
             flagPlayer(player, windowSeconds, flaggedEval);
+        }
+    }
+
+
+    @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
+    public void onInventoryOpen(InventoryOpenEvent event) {
+        if (!plugin.getPluginConfig().isStructureReconMonitorEnabled()) return;
+        if (!(event.getPlayer() instanceof Player player)) return;
+        UUID uuid = player.getUniqueId();
+        if (visitHistory.containsKey(uuid)) {
+            interactionCounts.computeIfAbsent(uuid, k -> new AtomicInteger()).incrementAndGet();
+        }
+    }
+
+    @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
+    public void onBlockBreak(BlockBreakEvent event) {
+        if (!plugin.getPluginConfig().isStructureReconMonitorEnabled()) return;
+        UUID uuid = event.getPlayer().getUniqueId();
+        if (visitHistory.containsKey(uuid)) {
+            interactionCounts.computeIfAbsent(uuid, k -> new AtomicInteger()).incrementAndGet();
         }
     }
 
@@ -404,14 +475,15 @@ public final class StructureReconMonitor implements Listener {
         return null;
     }
 
-    private void storeSnapshot(UUID uuid, String name, long now, int alerts, boolean online, ReconEvaluation eval) {
+    private void storeSnapshot(UUID uuid, String name, long now, int alerts, boolean online,
+                               ReconEvaluation eval, QuantumPhysicsProfile qp) {
         if (latestSnapshots.size() >= MAX_OFFLINE_SNAPSHOTS && !latestSnapshots.containsKey(uuid)) {
             pruneExpiredSnapshots();
             if (latestSnapshots.size() >= MAX_OFFLINE_SNAPSHOTS) {
                 evictOldestOfflineSnapshot();
             }
         }
-        latestSnapshots.put(uuid, new PlayerInspectSnapshot(uuid, name, now, alerts, online, eval));
+        latestSnapshots.put(uuid, new PlayerInspectSnapshot(uuid, name, now, alerts, online, eval, qp));
     }
 
     private void pruneExpiredSnapshots() {
@@ -484,10 +556,18 @@ public final class StructureReconMonitor implements Listener {
         double tmpComp  = 15.0 * phiLambda;
         double score    = infoComp + divComp + kinComp + tmpComp;
 
+        QuantumPhysicsProfile qpInternal = evaluateQuantumPhysics(visits, null, 0);
+        boolean slowStealthCracker = n >= 5 && d >= 4 && liftBits >= 36.0
+                && qpInternal.renyiH2Normalized() >= 0.72
+                && qpInternal.schnakenbergSigmaStep() >= 0.35
+                && kKin >= 0.40;
         ReconTier tier;
-        if (score < 45.0 || n < 3 || (d <= 2 && kKin < 0.35)) {
+        boolean highConfidenceSingleType = n >= 5 && kKin >= 0.45 && liftBits >= 40.0;
+        if (score < 45.0 || n < 3 || (d <= 2 && kKin < 0.35 && !highConfidenceSingleType && !slowStealthCracker)) {
             tier = ReconTier.NORMAL;
-        } else if (score >= 70.0 && d >= 4 && (liftBits >= 32.0 || regBits >= 24.0) && kKin >= 0.45) {
+        } else if ((score >= 70.0 && d >= 4 && (liftBits >= 32.0 || regBits >= 24.0) && kKin >= 0.45)
+                || highConfidenceSingleType
+                || slowStealthCracker) {
             tier = ReconTier.SUSPICIOUS;
         } else {
             tier = ReconTier.ELEVATED;
@@ -534,10 +614,23 @@ public final class StructureReconMonitor implements Listener {
         return isMapStack(inv.getItemInMainHand()) || isMapStack(inv.getItemInOffHand());
     }
 
-    private static boolean isMapStack(ItemStack stack) {
+    static boolean isExplorerMapStack(ItemStack stack) {
         if (stack == null || stack.getType().isAir()) return false;
         Material type = stack.getType();
-        return type == Material.FILLED_MAP || type.name().endsWith("_MAP");
+        if (type != Material.FILLED_MAP && !type.name().endsWith("_MAP")) return false;
+        // Distinct 26.3+ explorer map materials (e.g. *_EXPLORER_MAP) qualify directly.
+        if (type != Material.FILLED_MAP && type.name().contains("EXPLORER")) return true;
+        if (PaperCompatBridge.hasMapDecorations(stack)) {
+            return true;
+        }
+        if (stack.hasItemMeta() && stack.getItemMeta() instanceof MapMeta meta) {
+            return meta.hasDisplayName() || meta.hasLore();
+        }
+        return false;
+    }
+
+    private static boolean isMapStack(ItemStack stack) {
+        return isExplorerMapStack(stack);
     }
 
     /**
@@ -603,6 +696,94 @@ public final class StructureReconMonitor implements Listener {
     static int structureBitWeight(String structureKey) {
         String c = canonicalStructureCategory(structureKey);
         return (int) Math.round(Math.max(liftableBitWeight(c), Math.max(regularBitWeight(c), 6.0)));
+    }
+
+    /**
+     * Computes quantum-inspired information theory, non-equilibrium statistical physics,
+     * and adversarial-psychology Touch-and-Go telemetry for a player's structure-visit window.
+     */
+    public static QuantumPhysicsProfile evaluateQuantumPhysics(
+            List<VisitSample> visits, ReconEvaluation eval, int structureInteractions) {
+        if (visits == null || visits.isEmpty()) {
+            return new QuantumPhysicsProfile(
+                    0.0, 0.0, 0.0, Double.NaN, 0.0, 0.0, 1.0,
+                    Math.max(0, structureInteractions), false,
+                    ConfidenceBand.LOW,
+                    "No crackable structure telemetry recorded yet.",
+                    "No action needed."
+            );
+        }
+
+        int n = visits.size();
+        Map<String, Integer> typeIdx = new LinkedHashMap<>();
+        int[] typeCounts = new int[8];
+        int[][] transitions = new int[8][8];
+        double[] xs = new double[n];
+        double[] zs = new double[n];
+
+        int prevIdx = -1;
+        for (int i = 0; i < n; i++) {
+            VisitSample v = visits.get(i);
+            xs[i] = v.x();
+            zs[i] = v.z();
+            int idxType = typeIdx.computeIfAbsent(v.canonicalType(), k -> Math.min(typeIdx.size(), 7));
+            typeCounts[idxType]++;
+            if (prevIdx >= 0) {
+                transitions[prevIdx][idxType]++;
+            }
+            prevIdx = idxType;
+        }
+
+        int kActive = Math.max(2, typeIdx.size());
+        int[] trimmedCounts = new int[kActive];
+        System.arraycopy(typeCounts, 0, trimmedCounts, 0, kActive);
+        int[][] trimmedTrans = new int[kActive][kActive];
+        for (int i = 0; i < kActive; i++) {
+            System.arraycopy(transitions[i], 0, trimmedTrans[i], 0, kActive);
+        }
+
+        double renyiH2 = QuantumKinematics.renyiCollisionEntropyNormalized(trimmedCounts);
+        double qjsd = QuantumKinematics.quantumJsDivergence(trimmedTrans);
+        double sigmaStep = QuantumKinematics.schnakenbergEntropyProductionPerStep(trimmedTrans, Math.max(1, n - 1));
+        double alpha = QuantumKinematics.anomalousDiffusionAlpha(xs, zs, n);
+        double vacf = QuantumKinematics.lag1VelocityAutocorrelation(xs, zs, n);
+        double rBar = QuantumKinematics.circularMeanResultantLength(xs, zs, n);
+        double rayleighP = QuantumKinematics.rayleighPValue(rBar, Math.max(0, n - 2));
+
+        int safeInteractions = Math.max(0, structureInteractions);
+        boolean touchAndGo = n >= 4 && safeInteractions == 0;
+
+        ConfidenceBand band;
+        String narrative;
+        String nextAction;
+        if (eval == null || eval.tier() == ReconTier.NORMAL) {
+            band = ConfidenceBand.LOW;
+            narrative = String.format(Locale.ROOT,
+                    "Normal exploration pattern (%d structures, %d types, %d chest/block interactions).",
+                    n, typeIdx.size(), safeInteractions);
+            nextAction = "Ignore — consistent with legitimate survival play.";
+        } else if (eval.tier() == ReconTier.ELEVATED) {
+            band = touchAndGo ? ConfidenceBand.HIGH : ConfidenceBand.MEDIUM;
+            narrative = touchAndGo
+                    ? String.format(Locale.ROOT,
+                        "Elevated touch-and-go scouting: %d structures (%d types) passed with 0 interactions (η₂=%.2f, σ=%.2f).",
+                        n, typeIdx.size(), renyiH2, sigmaStep)
+                    : String.format(Locale.ROOT,
+                        "Elevated structure sampling: %d structures (%d types, %.0f lift bits; η₂=%.2f).",
+                        n, typeIdx.size(), eval.liftableBits(), renyiH2);
+            nextAction = "Observe passively; do not kick or tip off the player.";
+        } else {
+            band = (touchAndGo && renyiH2 >= 0.70) ? ConfidenceBand.CRITICAL : ConfidenceBand.HIGH;
+            narrative = String.format(Locale.ROOT,
+                    "High-likelihood seed recon: %d structures (%d types, %.0f lift bits) with %d interactions; non-equilibrium trajectory (η₂=%.2f, σ=%.2f, QJSD=%.2f).",
+                    n, typeIdx.size(), eval.liftableBits(), safeInteractions, renyiH2, sigmaStep, qjsd);
+            nextAction = "Inspect alt accounts/IPs & verify Paper salts (/asc audit) — keep passive stealth active.";
+        }
+
+        return new QuantumPhysicsProfile(
+                renyiH2, qjsd, sigmaStep, alpha, vacf, rBar, rayleighP,
+                safeInteractions, touchAndGo, band, narrative, nextAction
+        );
     }
 
     /**
@@ -704,7 +885,7 @@ public final class StructureReconMonitor implements Listener {
         plugin.getLogger().warning("Structure recon alert: " + summary
                 + " (alert-only; run '/asc inspect " + player.getName() + "').");
 
-        plugin.broadcastAlert("Structure recon: " + summary + " — /asc inspect " + player.getName());
+        plugin.broadcastReconAlert(player.getName(), summary);
 
         DatabaseManager db = plugin.getDatabaseManager();
         if (db != null && plugin.getPluginConfig().isDatabaseLogEvents()) {
@@ -714,16 +895,51 @@ public final class StructureReconMonitor implements Listener {
     }
 
     public void removePlayer(UUID uuid) {
+        // Retain TTL-bounded visit telemetry across disconnects to defeat relog-to-reset evasion.
+        long now = System.currentTimeMillis();
+        teleportGraceEnd.remove(uuid);
+        kinematicsGraceEnd.remove(uuid);
+        lastSeenMs.put(uuid, now);
+        latestSnapshots.computeIfPresent(uuid, (id, existing) -> new PlayerInspectSnapshot(
+                existing.playerId(), existing.playerName(), now,
+                existing.totalAlerts(), false, existing.evaluation()));
+        pruneExpiredOfflineTelemetry(now);
+    }
+
+    private void pruneExpiredOfflineTelemetry(long now) {
+        long ttlMs = Math.max(OFFLINE_SNAPSHOT_TTL_MS,
+                plugin.getPluginConfig().getStructureReconWindowSeconds() * 1000L);
+        if (visitHistory.size() <= MAX_TRACKED_PLAYERS && lastSeenMs.size() <= MAX_TRACKED_PLAYERS) {
+            lastSeenMs.entrySet().removeIf(entry -> {
+                if ((now - entry.getValue()) > ttlMs) {
+                    purgePlayerTelemetry(entry.getKey());
+                    return true;
+                }
+                return false;
+            });
+            return;
+        }
+        // Hard cap eviction if tracked map exceeds MAX_TRACKED_PLAYERS.
+        int toRemove = Math.max(1, visitHistory.size() - (MAX_TRACKED_PLAYERS * 3 / 4));
+        Iterator<UUID> it = visitHistory.keySet().iterator();
+        while (toRemove > 0 && it.hasNext()) {
+            UUID victim = it.next();
+            purgePlayerTelemetry(victim);
+            toRemove--;
+        }
+    }
+
+    private void purgePlayerTelemetry(UUID uuid) {
         visitedStructures.remove(uuid);
         visitHistory.remove(uuid);
         lastAlertMs.remove(uuid);
         teleportGraceEnd.remove(uuid);
+        kinematicsGraceEnd.remove(uuid);
         navDiscountCounts.remove(uuid);
+        mapDiscountCounts.remove(uuid);
         tpGraceCounts.remove(uuid);
         alertCounts.remove(uuid);
-        latestSnapshots.computeIfPresent(uuid, (id, existing) -> new PlayerInspectSnapshot(
-                existing.playerId(), existing.playerName(), System.currentTimeMillis(),
-                existing.totalAlerts(), false, existing.evaluation()));
+        lastSeenMs.remove(uuid);
     }
 
     public void forgetWorld(UUID worldUid) {

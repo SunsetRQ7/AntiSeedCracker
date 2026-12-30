@@ -1,6 +1,8 @@
 package me.sunsetrqsv.antiseedcracker.listeners;
 
 import com.destroystokyo.paper.event.player.PlayerPostRespawnEvent;
+import me.sunsetrqsv.antiseedcracker.util.PlatformUtil;
+import org.bukkit.event.player.PlayerRespawnEvent;
 import me.sunsetrqsv.antiseedcracker.AntiSeedCrackerPlugin;
 import me.sunsetrqsv.antiseedcracker.database.DatabaseManager;
 import me.sunsetrqsv.antiseedcracker.scheduler.FoliaSchedulerUtil;
@@ -11,6 +13,8 @@ import org.bukkit.event.HandlerList;
 import org.bukkit.event.Listener;
 import org.bukkit.event.enchantment.EnchantItemEvent;
 import org.bukkit.event.enchantment.PrepareItemEnchantEvent;
+import org.bukkit.event.inventory.InventoryOpenEvent;
+import org.bukkit.event.inventory.InventoryType;
 import org.bukkit.event.player.PlayerJoinEvent;
 
 import java.security.SecureRandom;
@@ -31,11 +35,17 @@ public final class EnchantmentRngProtector implements Listener {
 
     private static final ThreadLocal<SecureRandom> RNG = ThreadLocal.withInitial(SecureRandom::new);
 
+    private static final boolean HAS_POST_RESPAWN =
+            PlatformUtil.classExists("com.destroystokyo.paper.event.player.PlayerPostRespawnEvent");
+
     private final AntiSeedCrackerPlugin plugin;
     private final Set<UUID> pendingSeedRefresh = ConcurrentHashMap.newKeySet();
+    private final Listener respawnBridge;
 
     public EnchantmentRngProtector(AntiSeedCrackerPlugin plugin) {
         this.plugin = plugin;
+        this.respawnBridge = HAS_POST_RESPAWN ? new PaperPostRespawnBridge(this) : new BukkitRespawnBridge(this);
+        plugin.getServer().getPluginManager().registerEvents(respawnBridge, plugin);
     }
 
     public void initPlayer(Player player) {
@@ -48,10 +58,18 @@ public final class EnchantmentRngProtector implements Listener {
         initPlayer(event.getPlayer());
     }
 
-    @EventHandler(priority = EventPriority.HIGHEST)
-    public void onPlayerPostRespawn(PlayerPostRespawnEvent event) {
+    void handlePostRespawn(Player player) {
+        if (player == null || !player.isOnline() || !plugin.getPluginConfig().isEnchantmentRngEnabled()) return;
+        player.setEnchantmentSeed(RNG.get().nextInt());
+    }
+
+    @EventHandler(priority = EventPriority.LOWEST, ignoreCancelled = true)
+    public void onInventoryOpen(InventoryOpenEvent event) {
         if (!plugin.getPluginConfig().isEnchantmentRngEnabled()) return;
-        event.getPlayer().setEnchantmentSeed(RNG.get().nextInt());
+        if (event.getInventory().getType() != InventoryType.ENCHANTING) return;
+        if (event.getPlayer() instanceof Player player && pendingSeedRefresh.remove(player.getUniqueId())) {
+            player.setEnchantmentSeed(RNG.get().nextInt());
+        }
     }
 
     @EventHandler(priority = EventPriority.LOWEST, ignoreCancelled = true)
@@ -103,5 +121,36 @@ public final class EnchantmentRngProtector implements Listener {
     public void unregister() {
         pendingSeedRefresh.clear();
         HandlerList.unregisterAll(this);
+        if (respawnBridge != null) {
+            HandlerList.unregisterAll(respawnBridge);
+        }
+    }
+
+    private static final class PaperPostRespawnBridge implements Listener {
+        private final EnchantmentRngProtector owner;
+
+        PaperPostRespawnBridge(EnchantmentRngProtector owner) {
+            this.owner = owner;
+        }
+
+        @EventHandler(priority = EventPriority.HIGHEST)
+        public void onPlayerPostRespawn(PlayerPostRespawnEvent event) {
+            owner.handlePostRespawn(event.getPlayer());
+        }
+    }
+
+    private static final class BukkitRespawnBridge implements Listener {
+        private final EnchantmentRngProtector owner;
+
+        BukkitRespawnBridge(EnchantmentRngProtector owner) {
+            this.owner = owner;
+        }
+
+        @EventHandler(priority = EventPriority.MONITOR)
+        public void onPlayerRespawn(PlayerRespawnEvent event) {
+            Player player = event.getPlayer();
+            FoliaSchedulerUtil.runForEntityDelayed(owner.plugin, player,
+                    () -> owner.handlePostRespawn(player), 1L);
+        }
     }
 }

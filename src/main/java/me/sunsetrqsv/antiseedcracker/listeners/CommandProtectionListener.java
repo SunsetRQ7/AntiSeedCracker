@@ -3,7 +3,9 @@ package me.sunsetrqsv.antiseedcracker.listeners;
 import com.destroystokyo.paper.event.server.AsyncTabCompleteEvent;
 import me.sunsetrqsv.antiseedcracker.AntiSeedCrackerPlugin;
 import me.sunsetrqsv.antiseedcracker.database.DatabaseManager;
+import me.sunsetrqsv.antiseedcracker.ui.ChatTheme;
 import me.sunsetrqsv.antiseedcracker.util.CommandUtil;
+import me.sunsetrqsv.antiseedcracker.util.PlatformUtil;
 import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.format.NamedTextColor;
 import org.bukkit.entity.Player;
@@ -35,11 +37,21 @@ public final class CommandProtectionListener implements Listener {
     private static final Component VANILLA_UNKNOWN_COMMAND =
             Component.translatable("command.unknown.command", NamedTextColor.RED);
 
+    private static final boolean HAS_ASYNC_TAB =
+            PlatformUtil.classExists("com.destroystokyo.paper.event.server.AsyncTabCompleteEvent");
+
     private final AntiSeedCrackerPlugin plugin;
     private final Map<UUID, Deque<Long>> probingTimestamps = new ConcurrentHashMap<>();
+    private final Listener paperAsyncTabBridge;
 
     public CommandProtectionListener(AntiSeedCrackerPlugin plugin) {
         this.plugin = plugin;
+        if (HAS_ASYNC_TAB) {
+            this.paperAsyncTabBridge = new PaperAsyncTabBridge(this);
+            plugin.getServer().getPluginManager().registerEvents(paperAsyncTabBridge, plugin);
+        } else {
+            this.paperAsyncTabBridge = null;
+        }
     }
 
     @EventHandler(priority = EventPriority.LOWEST, ignoreCancelled = false)
@@ -53,9 +65,9 @@ public final class CommandProtectionListener implements Listener {
         event.setCancelled(true);
         var cfg = plugin.getPluginConfig();
         if (cfg.isStealthMode()) {
-            player.sendMessage(VANILLA_UNKNOWN_COMMAND);
+            ChatTheme.send(player, VANILLA_UNKNOWN_COMMAND);
         } else {
-            player.sendMessage(cfg.getMessageSeedBlockedPlayer());
+            ChatTheme.send(player, ChatTheme.parseUserText(cfg.getMessageSeedBlockedPlayer()));
         }
         plugin.getLogger().warning(
                 "Seed command blocked for " + player.getName() + ": " + raw);
@@ -79,7 +91,7 @@ public final class CommandProtectionListener implements Listener {
         if (!isBlocked(raw)) return;
 
         event.setCancelled(true);
-        event.getSender().sendMessage(plugin.getPluginConfig().getMessageSeedBlockedConsole());
+        ChatTheme.send(event.getSender(), ChatTheme.parseUserText(plugin.getPluginConfig().getMessageSeedBlockedConsole()));
         plugin.getLogger().warning("Console seed command blocked: " + raw);
     }
 
@@ -91,7 +103,7 @@ public final class CommandProtectionListener implements Listener {
         if (!isBlocked(raw)) return;
 
         event.setCancelled(true);
-        event.getSender().sendMessage(plugin.getPluginConfig().getMessageSeedBlockedConsole());
+        ChatTheme.send(event.getSender(), ChatTheme.parseUserText(plugin.getPluginConfig().getMessageSeedBlockedConsole()));
         plugin.getLogger().warning("RCON seed command blocked: " + raw);
     }
 
@@ -109,45 +121,7 @@ public final class CommandProtectionListener implements Listener {
                         || (hideAdmin && isAdminCommandLabel(cmd)));
     }
 
-    @EventHandler(priority = EventPriority.HIGH, ignoreCancelled = true)
-    public void onAsyncTabComplete(AsyncTabCompleteEvent event) {
-        if (!event.isCommand()) return;
-        if (!(event.getSender() instanceof Player player)) return;
 
-        var cfg = plugin.getPluginConfig();
-        boolean hideAdmin = cfg.isStealthMode() && !player.hasPermission(PERM_ADMIN_STATUS);
-        boolean hideSeed = !player.hasPermission(PERM_BYPASS_SEED);
-        if (!hideAdmin && !hideSeed) return;
-
-        String buffer = event.getBuffer();
-        String trimmed = (buffer != null) ? buffer.trim() : "";
-        List<String> extra = cfg.getExtraBlockedCommands();
-        if (!trimmed.isEmpty()) {
-            int firstSpace = CommandUtil.indexOfWhitespace(trimmed);
-            String rootToken = firstSpace >= 0 ? trimmed.substring(0, firstSpace) : trimmed;
-            if ((hideSeed && (isBlockedLabel(rootToken, extra) || isBlocked(trimmed)))
-                    || (hideAdmin && isAdminCommandLabel(rootToken))) {
-                event.setCompletions(List.of());
-                event.setHandled(true);
-                return;
-            }
-        }
-
-        String prefix = trimmed;
-        java.util.function.Predicate<AsyncTabCompleteEvent.Completion> shouldHide = c -> {
-            String suggestion = c.suggestion();
-            return (hideSeed && (isBlockedLabel(suggestion, extra)
-                    || (!prefix.isEmpty() && isBlocked(prefix + " " + suggestion))))
-                    || (hideAdmin && isAdminCommandLabel(suggestion));
-        };
-        try {
-            event.completions().removeIf(shouldHide);
-        } catch (UnsupportedOperationException ignored) {
-            List<AsyncTabCompleteEvent.Completion> filtered = new ArrayList<>(event.completions());
-            filtered.removeIf(shouldHide);
-            event.completions(filtered);
-        }
-    }
 
     @EventHandler(priority = EventPriority.HIGH, ignoreCancelled = true)
     public void onTabComplete(TabCompleteEvent event) {
@@ -285,6 +259,54 @@ public final class CommandProtectionListener implements Listener {
 
     public void unregister() {
         HandlerList.unregisterAll(this);
+        if (paperAsyncTabBridge != null) {
+            HandlerList.unregisterAll(paperAsyncTabBridge);
+        }
         probingTimestamps.clear();
+    }
+
+    private static final class PaperAsyncTabBridge implements Listener {
+        private final CommandProtectionListener owner;
+        PaperAsyncTabBridge(CommandProtectionListener owner) { this.owner = owner; }
+
+        @EventHandler(priority = EventPriority.HIGH, ignoreCancelled = true)
+        public void onAsyncTabComplete(AsyncTabCompleteEvent event) {
+            if (!event.isCommand()) return;
+            if (!(event.getSender() instanceof Player player)) return;
+
+            var cfg = owner.plugin.getPluginConfig();
+            boolean hideAdmin = cfg.isStealthMode() && !player.hasPermission(PERM_ADMIN_STATUS);
+            boolean hideSeed = !player.hasPermission(PERM_BYPASS_SEED);
+            if (!hideAdmin && !hideSeed) return;
+
+            String buffer = event.getBuffer();
+            String trimmed = (buffer != null) ? buffer.trim() : "";
+            List<String> extra = cfg.getExtraBlockedCommands();
+            if (!trimmed.isEmpty()) {
+                int firstSpace = CommandUtil.indexOfWhitespace(trimmed);
+                String rootToken = firstSpace >= 0 ? trimmed.substring(0, firstSpace) : trimmed;
+                if ((hideSeed && (isBlockedLabel(rootToken, extra) || owner.isBlocked(trimmed)))
+                        || (hideAdmin && isAdminCommandLabel(rootToken))) {
+                    event.setCompletions(List.of());
+                    event.setHandled(true);
+                    return;
+                }
+            }
+
+            String prefix = trimmed;
+            java.util.function.Predicate<AsyncTabCompleteEvent.Completion> shouldHide = c -> {
+                String suggestion = c.suggestion();
+                return (hideSeed && (isBlockedLabel(suggestion, extra)
+                        || (!prefix.isEmpty() && owner.isBlocked(prefix + " " + suggestion))))
+                        || (hideAdmin && isAdminCommandLabel(suggestion));
+            };
+            try {
+                event.completions().removeIf(shouldHide);
+            } catch (UnsupportedOperationException ignored) {
+                List<AsyncTabCompleteEvent.Completion> filtered = new ArrayList<>(event.completions());
+                filtered.removeIf(shouldHide);
+                event.completions(filtered);
+            }
+        }
     }
 }

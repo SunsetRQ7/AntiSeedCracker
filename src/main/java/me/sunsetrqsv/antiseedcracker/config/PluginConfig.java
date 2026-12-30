@@ -25,6 +25,19 @@ public final class PluginConfig {
     private final boolean spoofDistantThunder;
     private final int     thunderMaxUnspoofedDistance;
 
+    private final boolean antiEspEnabled;
+    private final boolean antiEspObfuscateEquipment;
+    private final boolean antiEspScrubDroppedItems;
+    private final boolean antiEspStripBlockEntityLootSeed;
+    private final boolean antiEspMaskOtherPlayerAttributes;
+    private final boolean antiEspMaskOtherPlayerHealth;
+    private final boolean antiEspQuantizedHealth;
+    private final boolean antiEspScrubPotionEffects;
+    private final boolean antiEspScrubAbsorptionAndAir;
+    private final boolean antiEspSanitizeEquipmentCount;
+    private final boolean antiEspPreserveElytraDamage;
+    private final boolean antiEspStripCustomData;
+
     private final boolean enchantmentRngEnabled;
     private final boolean maskEnchantWindowProperty;
     private final boolean lootRngEnabled;
@@ -98,6 +111,20 @@ public final class PluginConfig {
         this.thunderMaxUnspoofedDistance = Math.max(16,
                 cfg.getInt("coordinate_protection.thunder_max_unspoofed_distance", 128));
 
+        this.antiEspEnabled                   = cfg.getBoolean("anti_esp.enabled", true);
+        this.antiEspObfuscateEquipment        = cfg.getBoolean("anti_esp.obfuscate_equipment", true);
+        this.antiEspScrubDroppedItems         = cfg.getBoolean("anti_esp.scrub_dropped_items", true);
+        this.antiEspStripBlockEntityLootSeed  = cfg.getBoolean("anti_esp.strip_block_entity_loot_seed", true);
+        this.antiEspMaskOtherPlayerAttributes = cfg.getBoolean("anti_esp.mask_other_player_attributes", true);
+        this.antiEspMaskOtherPlayerHealth     = cfg.getBoolean("anti_esp.mask_other_player_health", true);
+        String healthMode = cfg.getString("anti_esp.health_spoof_mode", "QUANTIZED");
+        this.antiEspQuantizedHealth           = healthMode == null || !healthMode.trim().equalsIgnoreCase("FIXED_FULL");
+        this.antiEspScrubPotionEffects        = cfg.getBoolean("anti_esp.scrub_potion_effects", true);
+        this.antiEspScrubAbsorptionAndAir     = cfg.getBoolean("anti_esp.scrub_absorption_and_air", true);
+        this.antiEspSanitizeEquipmentCount    = cfg.getBoolean("anti_esp.sanitize_equipment_count", true);
+        this.antiEspPreserveElytraDamage      = cfg.getBoolean("anti_esp.preserve_elytra_damage", true);
+        this.antiEspStripCustomData           = cfg.getBoolean("anti_esp.strip_custom_data", false);
+
         this.enchantmentRngEnabled     = cfg.getBoolean("enchantment_rng.enabled", true);
         this.maskEnchantWindowProperty = cfg.getBoolean("enchantment_rng.mask_window_property", true);
         this.lootRngEnabled            = cfg.getBoolean("loot_rng.enabled", true);
@@ -161,7 +188,7 @@ public final class PluginConfig {
         this.databaseMaxEventAgeDays = Math.max(1, cfg.getInt("database.max_event_age_days", 30));
 
         this.extraBlockedCommands = cfg.getStringList("extra_blocked_commands").stream()
-                .map(s -> s.trim().toLowerCase(Locale.ROOT).replaceAll("\\s+", " "))
+                .map(PluginConfig::normalizeExtraBlockedCommand)
                 .filter(s -> !s.isEmpty())
                 .toList();
 
@@ -175,6 +202,15 @@ public final class PluginConfig {
         this.messageSeedBlockedConsole = colorize(cfg.getString(
                 "messages.seed_blocked_console",
                 "&c[AntiSeedCracker] Seed access is restricted."));
+    }
+
+    static String normalizeExtraBlockedCommand(String raw) {
+        if (raw == null) return "";
+        String cleaned = raw.trim().toLowerCase(Locale.ROOT);
+        while (cleaned.startsWith("/")) {
+            cleaned = cleaned.substring(1).trim();
+        }
+        return cleaned.replaceAll("\\s+", " ");
     }
 
     private static String colorize(String s) {
@@ -192,6 +228,19 @@ public final class PluginConfig {
     public boolean isSpoofGlobalSounds()               { return spoofGlobalSounds; }
     public boolean isSpoofDistantThunder()             { return spoofDistantThunder; }
     public int     getThunderMaxUnspoofedDistance()    { return thunderMaxUnspoofedDistance; }
+
+    public boolean isAntiEspEnabled()                  { return antiEspEnabled; }
+    public boolean isAntiEspObfuscateEquipment()       { return antiEspObfuscateEquipment; }
+    public boolean isAntiEspScrubDroppedItems()        { return antiEspScrubDroppedItems; }
+    public boolean isAntiEspStripBlockEntityLootSeed() { return antiEspStripBlockEntityLootSeed; }
+    public boolean isAntiEspMaskOtherPlayerAttributes(){ return antiEspMaskOtherPlayerAttributes; }
+    public boolean isAntiEspMaskOtherPlayerHealth()    { return antiEspMaskOtherPlayerHealth; }
+    public boolean isAntiEspStripCustomData()          { return antiEspStripCustomData; }
+    public boolean isAntiEspQuantizedHealth()         { return antiEspQuantizedHealth; }
+    public boolean isAntiEspScrubPotionEffects()      { return antiEspScrubPotionEffects; }
+    public boolean isAntiEspScrubAbsorptionAndAir()   { return antiEspScrubAbsorptionAndAir; }
+    public boolean isAntiEspSanitizeEquipmentCount()  { return antiEspSanitizeEquipmentCount; }
+    public boolean isAntiEspPreserveElytraDamage()    { return antiEspPreserveElytraDamage; }
 
     public boolean isEnchantmentRngEnabled()           { return enchantmentRngEnabled; }
     public boolean isMaskEnchantWindowProperty()       { return maskEnchantWindowProperty; }

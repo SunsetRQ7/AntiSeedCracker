@@ -1,6 +1,51 @@
 # Changelog
 
-## [6.4.0] - 2026-12-29 (Sunrise Edition)
+## [6.6.0] - 2026-12-30
+
+### Added
+- **Universal Spigot & CraftBukkit Support (Single JAR)**: AntiSeedCracker now runs on **Paper, Purpur, Folia, Leaf, Canvas, Spigot, and CraftBukkit** from a single shaded JAR.
+- **Relocated Adventure `4.26.1` + Universal `ChatTheme.send`**: Shaded and relocated Adventure (`me.sunsetrqsv.antiseedcracker.lib.adventure`) with 3-tier delivery — native Adventure 4/5 on Paper/Folia/Purpur/Leaf/Canvas, Bungee JSON (full hex, hover, click, vanilla translatables) on Spigot players, and legacy section formatting on CraftBukkit and consoles.
+- **Isolated `PaperCompatBridge` & Event Bridges**: Isolated all Paper-only event listeners (`AsyncTabCompleteEvent`, `PreCreatureSpawnEvent`, `PlayerPostRespawnEvent`), `RegistryAccess`/`TagKey`, `DataComponentTypes`, `EnderSignal#setTargetLocation(loc, false)`, and Folia region-ownership checks behind runtime-guarded bridge classes with Bukkit/Spigot fallbacks (`CreatureSpawnEvent`, `PlayerRespawnEvent`, `Registry.STRUCTURE`/`BIOME`, `MapMeta`).
+- **Bytecode Spigot-Isolation Proof (`ShadedJarIntegrityIT`)**: Extended the Java 25 `ClassFile` integration test to prove that zero core plugin classes outside the guarded bridges reference `io/papermc/` or `com/destroystokyo/` types and zero unshaded Adventure/PacketEvents/bStats classes leak.
+- **Penetration & Compatibility Suite (`SpigotBukkitAndPenTest`)**: Added red-team tests for Brigadier smuggling, Anti-ESP poisoned floats & loot-seed NBT variants, sound fixed-point overflow clamping, non-finite map coordinates, and pure Bukkit `CommandSender` chat delivery.
+
+## [6.5.1] - 2026-12-30
+
+### Bug Fixes
+- Cancelled outbound `UPDATE_ATTRIBUTES` packets in `AntiEspInterceptor` when all properties in the packet are stripped, avoiding empty attribute packets on the wire.
+- Guarded `QuantumKinematics.schnakenbergEntropyProductionPerStep` and `quantumJsDivergence` against jagged or null transition-matrix rows, guarded `jacobiEigenvalues` for `n <= 1`, and guarded `rayleighPValue` and `sampleDeterministicDiscreteLaplace` against non-finite inputs while eliminating `log(1 - p)` cancellation for large scales and `ByteBuffer` allocations on hot paths.
+- Fixed a potential `StringIndexOutOfBoundsException` in `AdminCommand.helpLine` when formatting non-direct commands without `<` or `[` placeholders, and updated `/asc help` to reference `Recon 4.0`.
+- Switched `SeedManager.derivePostQuantumSubkey` domain prefix to a version-agnostic `"antiseedcracker:pq:"` namespace so derived DP offsets stay stable across future releases.
+- Extended `ProtectionVerifier.probeAntiEspShield` to verify per-entity health jitter and `[220, 960]` potion duration masking live, and removed stale `Recon 2.0` labels.
+
+## [6.5.0] - 2026-12-30
+
+### Security & Stealth (Anti-Oracle)
+- Removed the constant `200`-tick potion duration fingerprint in `AntiEspInterceptor`: `ENTITY_EFFECT` durations now map deterministically per `(entityId, effectId)` into a plausible `[220, 960]` tick range (while keeping `amplifier` masked to `0`).
+- Added per-entity deterministic half-heart jitter to quantized health masking (`maskOtherPlayerHealth(health, true, entityId)`) so opponents do not share a uniform `{20, 14, 8}` fingerprint while always preserving `0.0f` death state.
+- Fixed `AntiEspInterceptor` rate-limit cache eviction to remove expired entries before clearing, preventing log-flood resets during active probing.
+
+### Fixed & Updated
+- Added missing Anti-ESP v2.0 toggle keys to `/asc toggle`: `antiespeffects`, `antiespmeta`, `antiespcount`, and `antiespelytra`.
+- Updated `plugin.yml` command usage to include `generate-bedrock-datapack` and aligned the `antiseedcracker.admin.inspect` description with Recon 4.0.
+- Removed stale `v3.x` parity notes from `config.yml`, updated `SECURITY.md`, `CONTRIBUTING.md`, `docs/`, and GitHub issue templates for `6.5.0` and Java 25.
+- Added regression tests covering per-entity health jitter and potion duration masking in `QuantumPhysicsAndPsychTest`.
+
+## [6.4.5] - 2026-12-30
+
+### Added
+- **Quantum-Inspired Information Theory & Statistical Physics Engine (`QuantumKinematics`)**: Pure Java 25, NaN-safe, zero-dependency implementation of normalized Rényi-2 collision entropy (`η₂`), Miller-Madow bias-corrected Shannon entropy, Quantum Jensen-Shannon Divergence (`QJSD`) via cyclic Jacobi eigendecomposition on transition-graph Laplacian density matrices (`ρ = L / Tr(L)`), time-invariant Schnakenberg non-equilibrium entropy production (`σ_step`), short-lag TA-MSD anomalous diffusion (`α`), lag-1 cosine velocity autocorrelation (`c₁`), circular Rayleigh statistics, and deterministic Two-Sided Geometric `(ε, 0)`-Differential Privacy (`Discrete Laplace`).
+- **Post-Quantum Cryptographic Hardening (`SeedManager`)**: Java 25 JEP 510 `HKDF-SHA512` + `SHA3-256` domain-separated subkey derivation (`>=128`-bit Grover-resistant post-quantum margin) and anti-averaging deterministic DP offsets for `EyeOfEnderProtector` (with smooth `64`-block portal-room tapering).
+- **Dedicated Netty Anti-ESP v2.0 (`AntiEspInterceptor`)**:
+  - `ENTITY_EFFECT` potion amplifier (`26.x` `i16`) and exact duration masking for other players while preserving visible combat particles.
+  - Zero-Oracle **Quantized Health Spoofing** (`20.0f / 14.0f / 8.0f` buckets, preserving `0.0f` death state) eliminating the constant-`20.0f` PvP oracle tell.
+  - Other-player **absorption hearts** & **underwater air-ticks** scrubbing (`ENTITY_METADATA`), non-self equipment stack-count clamping (`sanitize_equipment_count`), and Paper 26.x **elytra broken-texture `damage` preservation**.
+- **Adversarial Psychology & Admin UX Overhaul**:
+  - **Recon 4.0 Touch-and-Go Detector**: tracks chest/block interactions vs. crackable structure visits and catches slow/stealthy seed-crackers (20+ min spacing) via time-invariant `η₂` + `σ_step` while maintaining **0.00% FPR** across Highway, Ocean, and End City trials.
+  - **Alert-Fatigue Prevention**: L0 Risk Verdict banner in `/asc status`, plain-English Threat Narrative + Confidence Band + Recommended Next Action in `/asc inspect`, Action-Required priority grouping + Paper item-obfuscation overlap detection in `/asc audit`, and Executive Posture Strip in `/asc report` HTML dashboards.
+  - **Config Migration v8** and cross-version **Adventure 4 & 5** binary compatibility (`Paper 26.1.2` through `26.4.1`, `Purpur`, `Folia`, `Canvas`, `Leaf`).
+
+## [6.4.0] - 2026-12-29
 
 ### Security & Anti-Oracle Hardening
 - Fixed `WorldConfigAuditor` Paper `26.4+` manual `structure-seeds.structure-sets` validation to verify that each configured salt actually differs from its vanilla default (including `minecraft:abandoned_camp: 91231127`) instead of counting key count alone, and capped the audit grade at `A` when `paper-global.yml` has sanitizer bypasses or unobfuscated `minecraft:lodestone_tracker`.

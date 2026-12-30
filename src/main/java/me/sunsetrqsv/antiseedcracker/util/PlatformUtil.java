@@ -1,5 +1,8 @@
 package me.sunsetrqsv.antiseedcracker.util;
 
+import org.bukkit.command.CommandSender;
+import org.bukkit.plugin.Plugin;
+
 public final class PlatformUtil {
 
     public static final boolean IS_CANVAS;
@@ -7,6 +10,8 @@ public final class PlatformUtil {
     public static final boolean IS_LEAF;
     public static final boolean IS_PURPUR;
     public static final boolean IS_PAPER;
+    public static final boolean IS_SPIGOT;
+    public static final boolean HAS_NATIVE_ADVENTURE;
 
     static {
         IS_CANVAS = classExists("io.canvasmc.canvas.event.EntityTeleportAsyncEvent")
@@ -24,6 +29,9 @@ public final class PlatformUtil {
                  || classExists("io.papermc.paper.ServerBuildInfo")
                  || classExists("io.papermc.paper.configuration.GlobalConfiguration")
                  || classExists("com.destroystokyo.paper.PaperConfig");
+        IS_SPIGOT = IS_PAPER
+                 || classExists("org.spigotmc.SpigotConfig");
+        HAS_NATIVE_ADVENTURE = probeNativeAdventure();
     }
 
     private PlatformUtil() {}
@@ -34,14 +42,41 @@ public final class PlatformUtil {
         if (IS_LEAF)   return "Leaf";
         if (IS_PURPUR) return "Purpur";
         if (IS_PAPER)  return "Paper";
-        return "Spigot/CraftBukkit";
+        if (IS_SPIGOT) return "Spigot";
+        return "CraftBukkit";
     }
 
-    private static boolean classExists(String className) {
+    public static boolean classExists(String className) {
         try {
-            Class.forName(className);
+            Class.forName(className, false, PlatformUtil.class.getClassLoader());
             return true;
-        } catch (ClassNotFoundException ignored) {
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    @SuppressWarnings("deprecation")
+    public static String getPluginVersion(Plugin plugin) {
+        if (plugin == null) return "unknown";
+        if (IS_PAPER) {
+            String v = PaperCompatBridge.getPaperPluginVersion(plugin);
+            if (v != null && !v.isBlank()) return v;
+        }
+        try {
+            return plugin.getDescription().getVersion();
+        } catch (Throwable ignored) {
+            return "unknown";
+        }
+    }
+
+    private static boolean probeNativeAdventure() {
+        try {
+            // Built dynamically so maven-shade-plugin does not rewrite the runtime Paper class name.
+            String compName = String.join(".", "net", "kyori", "adventure", "text", "Component");
+            Class<?> nativeComp = Class.forName(compName, false, CommandSender.class.getClassLoader());
+            CommandSender.class.getMethod("sendMessage", nativeComp);
+            return true;
+        } catch (Throwable ignored) {
             return false;
         }
     }

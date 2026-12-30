@@ -1,6 +1,7 @@
 package me.sunsetrqsv.antiseedcracker.api;
 
 import me.sunsetrqsv.antiseedcracker.AntiSeedCrackerPlugin;
+import me.sunsetrqsv.antiseedcracker.util.PlatformUtil;
 import me.sunsetrqsv.antiseedcracker.api.event.ProtectionVerifiedEvent;
 import me.sunsetrqsv.antiseedcracker.audit.WorldConfigAuditor;
 import me.sunsetrqsv.antiseedcracker.listeners.StructureReconMonitor;
@@ -28,7 +29,7 @@ public final class AntiSeedCrackerService implements AntiSeedCrackerAPI {
 
     @Override
     public String getPluginVersion() {
-        return plugin.getPluginMeta().getVersion();
+        return PlatformUtil.getPluginVersion(plugin);
     }
 
     @Override

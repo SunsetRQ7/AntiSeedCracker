@@ -83,7 +83,9 @@ public final class EnchantmentPacketInterceptor extends PacketListenerAbstract {
         var packetType = event.getPacketType();
         if (packetType != PacketType.Play.Server.OPEN_WINDOW
                 && packetType != PacketType.Play.Server.WINDOW_PROPERTY
-                && packetType != PacketType.Play.Server.CLOSE_WINDOW) {
+                && packetType != PacketType.Play.Server.CLOSE_WINDOW
+                && packetType != PacketType.Play.Server.JOIN_GAME
+                && packetType != PacketType.Play.Server.RESPAWN) {
             return;
         }
 
@@ -93,8 +95,10 @@ public final class EnchantmentPacketInterceptor extends PacketListenerAbstract {
 
         if (packetType == PacketType.Play.Server.OPEN_WINDOW) {
             handleOpenWindow(event, uuid);
-        } else if (packetType == PacketType.Play.Server.CLOSE_WINDOW) {
-            // Clients ignore the windowId field on outbound CLOSE_WINDOW across all versions.
+        } else if (packetType == PacketType.Play.Server.CLOSE_WINDOW
+                || packetType == PacketType.Play.Server.JOIN_GAME
+                || packetType == PacketType.Play.Server.RESPAWN) {
+            // Clear tracked enchanting container on close, respawn, or dimension join without re-encoding.
             openEnchantContainers.remove(uuid);
         } else if (packetType == PacketType.Play.Server.WINDOW_PROPERTY) {
             handleWindowProperty(event, uuid);

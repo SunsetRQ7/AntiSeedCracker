@@ -37,7 +37,7 @@ import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
- * 8-channel explorer/treasure map coordinate scrubber (enabled by default for v3.x parity; configurable in config.yml):
+ * 8-channel explorer and treasure map coordinate scrubber (configurable in config.yml):
  * {@code MAP_DATA}, {@code SET_SLOT}, {@code WINDOW_ITEMS}, {@code SET_CURSOR_ITEM},
  * {@code SET_PLAYER_INVENTORY}, {@code MERCHANT_OFFERS} (Cartographer previews),
  * {@code ENTITY_METADATA} (ItemFrames / dropped Items), and {@code ENTITY_EQUIPMENT}
@@ -49,8 +49,11 @@ import java.util.concurrent.ConcurrentHashMap;
 public final class MapSeedInterceptor extends PacketListenerAbstract {
 
     private static final int MAX_CONTAINER_DEPTH = 4;
-    private static final int MAX_DECO_CACHE_SIZE = 256;
+    private static final int  MAX_DECO_CACHE_SIZE       = 256;
+    private static final int  MAX_TRACKED_MAP_IDS       = 1_024;
+    private static final long TRACKED_MAP_ID_TTL_MS     = 30L * 60L * 1000L;
     private static final Map<String, Boolean> STRUCTURE_DECO_CACHE = new ConcurrentHashMap<>();
+    private final Map<Integer, Long> knownExplorerMapIds = new ConcurrentHashMap<>();
 
     private final AntiSeedCrackerPlugin plugin;
 
@@ -96,18 +99,59 @@ public final class MapSeedInterceptor extends PacketListenerAbstract {
         }
     }
 
+    public void rememberExplorerMapId(int mapId) {
+        long now = System.currentTimeMillis();
+        if (knownExplorerMapIds.size() >= MAX_TRACKED_MAP_IDS) {
+            knownExplorerMapIds.entrySet().removeIf(e -> (now - e.getValue()) > TRACKED_MAP_ID_TTL_MS);
+            if (knownExplorerMapIds.size() >= MAX_TRACKED_MAP_IDS) {
+                knownExplorerMapIds.clear();
+            }
+        }
+        knownExplorerMapIds.put(mapId, now);
+    }
+
+    public boolean isKnownExplorerMapId(int mapId) {
+        Long ts = knownExplorerMapIds.get(mapId);
+        if (ts == null) return false;
+        if ((System.currentTimeMillis() - ts) > TRACKED_MAP_ID_TTL_MS) {
+            knownExplorerMapIds.remove(mapId, ts);
+            return false;
+        }
+        return true;
+    }
+
+    public void clearTrackedMapIds() {
+        knownExplorerMapIds.clear();
+    }
+
     private void handleMapData(PacketSendEvent event) {
         try {
             WrapperPlayServerMapData wrapper = new WrapperPlayServerMapData(event);
-            List<MapDecoration> decorations = wrapper.getDecorations();
-            if (decorations == null || decorations.isEmpty()) { event.setLastUsedWrapper(null); return; }
-
             int mapId = wrapper.getMapId();
+            List<MapDecoration> decorations = wrapper.getDecorations();
+            boolean scrubPixels = plugin.getPluginConfig().isTreasureMapScrubMapPixels();
+            boolean hasDecorations = decorations != null && !decorations.isEmpty();
+
+            if (!hasDecorations) {
+                // Handle split MAP_DATA packets: pixel-only update following a tracked explorer map.
+                if (scrubPixels && isKnownExplorerMapId(mapId)) {
+                    byte[] pixels = wrapper.getData();
+                    if (pixels != null && pixels.length > 0) {
+                        Arrays.fill(pixels, (byte) 0);
+                        wrapper.setData(pixels);
+                        event.markForReEncode(true);
+                        return;
+                    }
+                }
+                event.setLastUsedWrapper(null);
+                return;
+            }
+
             long salt = plugin.getSeedManager().getSessionSalt();
             boolean modified = false;
 
             for (MapDecoration deco : decorations) {
-                if (isStructureDecoration(deco.getType())) {
+                if (deco != null && isStructureDecoration(deco.getType())) {
                     byte origX = deco.getX();
                     byte origY = deco.getY();
                     String typeName = deco.getType().getName().toString();
@@ -118,8 +162,9 @@ public final class MapSeedInterceptor extends PacketListenerAbstract {
             }
 
             if (modified) {
+                rememberExplorerMapId(mapId);
                 wrapper.setDecorations(decorations);
-                if (plugin.getPluginConfig().isTreasureMapScrubMapPixels()) {
+                if (scrubPixels) {
                     byte[] pixels = wrapper.getData();
                     if (pixels != null && pixels.length > 0) {
                         Arrays.fill(pixels, (byte) 0);

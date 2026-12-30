@@ -1,11 +1,11 @@
 name: AntiSeedCracker
-version: '6.4.0'
+version: '6.6.0'
 main: me.sunsetrqsv.antiseedcracker.AntiSeedCrackerPlugin
 api-version: '26.1'
 folia-supported: true
 author: SunsetRQ7_
 description: >
-  World seed protection, live runtime verifier, and server config auditor for Paper, Purpur, Folia, Leaf, and Canvas 26.1-26.4.1.
+  World seed protection, live runtime verifier, and server config auditor for Paper, Purpur, Folia, Leaf, Canvas, Spigot, and CraftBukkit 26.1-26.4.1.
 softdepend:
   - ProtocolLib
   - ProtocolSupport
@@ -19,7 +19,7 @@ commands:
   asc:
     aliases: [antiseedcracker]
     description: AntiSeedCracker administration command.
-    usage: /asc <verify|report|inspect|audit|generate-salts|reload|toggle|status|stats|logs|info|help>
+    usage: /asc <verify|report|inspect|audit|generate-salts|generate-bedrock-datapack|reload|toggle|status|stats|logs|info|help>
 
 permissions:
   antiseedcracker.admin:
@@ -45,7 +45,7 @@ permissions:
     description: Export sanitized HTML + JSON diagnostic reports (/asc report).
     default: op
   antiseedcracker.admin.inspect:
-    description: Inspect explainable Recon Intelligence 2.0 telemetry (/asc inspect <player>).
+    description: Inspect Recon 4.0 telemetry (/asc inspect <player>).
     default: op
   antiseedcracker.admin.manage:
     description: Access to /asc reload and /asc toggle.

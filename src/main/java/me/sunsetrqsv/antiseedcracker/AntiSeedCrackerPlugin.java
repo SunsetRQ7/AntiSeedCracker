@@ -19,11 +19,13 @@ import me.sunsetrqsv.antiseedcracker.listeners.LootTableRngProtector;
 import me.sunsetrqsv.antiseedcracker.listeners.PlayerSessionListener;
 import me.sunsetrqsv.antiseedcracker.listeners.SlimeChunkObfuscator;
 import me.sunsetrqsv.antiseedcracker.listeners.StructureReconMonitor;
+import me.sunsetrqsv.antiseedcracker.packets.AntiEspInterceptor;
 import me.sunsetrqsv.antiseedcracker.packets.EnchantmentPacketInterceptor;
 import me.sunsetrqsv.antiseedcracker.packets.GlobalSoundCoordInterceptor;
 import me.sunsetrqsv.antiseedcracker.packets.LoginPacketInterceptor;
 import me.sunsetrqsv.antiseedcracker.packets.MapSeedInterceptor;
 import me.sunsetrqsv.antiseedcracker.packets.RespawnPacketInterceptor;
+import me.sunsetrqsv.antiseedcracker.ui.ChatTheme;
 import me.sunsetrqsv.antiseedcracker.report.DiagnosticReportGenerator;
 import me.sunsetrqsv.antiseedcracker.scheduler.FoliaSchedulerUtil;
 import me.sunsetrqsv.antiseedcracker.seed.SeedIntegrityMonitor;
@@ -75,6 +77,8 @@ public final class AntiSeedCrackerPlugin extends JavaPlugin {
     private SeedIntegrityTask            seedIntegrityTask;
     private EnchantmentPacketInterceptor enchantmentPacketInterceptor;
     private GlobalSoundCoordInterceptor  globalSoundCoordInterceptor;
+    private MapSeedInterceptor           mapSeedInterceptor;
+    private AntiEspInterceptor           antiEspInterceptor;
 
     private volatile PlayerSessionListener     playerSessionListener;
     private volatile CommandProtectionListener commandProtectionListener;
@@ -120,12 +124,15 @@ public final class AntiSeedCrackerPlugin extends JavaPlugin {
 
         enchantmentPacketInterceptor = new EnchantmentPacketInterceptor(this);
         globalSoundCoordInterceptor  = new GlobalSoundCoordInterceptor(this);
+        mapSeedInterceptor           = new MapSeedInterceptor(this);
+        antiEspInterceptor           = new AntiEspInterceptor(this);
         var eventManager = PacketEvents.getAPI().getEventManager();
         packetListeners.add(eventManager.registerListener(new LoginPacketInterceptor(this)));
         packetListeners.add(eventManager.registerListener(new RespawnPacketInterceptor(this)));
-        packetListeners.add(eventManager.registerListener(new MapSeedInterceptor(this)));
+        packetListeners.add(eventManager.registerListener(mapSeedInterceptor));
         packetListeners.add(eventManager.registerListener(enchantmentPacketInterceptor));
         packetListeners.add(eventManager.registerListener(globalSoundCoordInterceptor));
+        packetListeners.add(eventManager.registerListener(antiEspInterceptor));
         try {
             PacketEvents.getAPI().init();
             packetEventsInitialized = true;
@@ -152,7 +159,7 @@ public final class AntiSeedCrackerPlugin extends JavaPlugin {
 
         setupMetrics();
 
-        getLogger().info("Enabled v" + getPluginMeta().getVersion() + ".");
+        getLogger().info("Enabled v" + PlatformUtil.getPluginVersion(this) + ".");
     }
 
     private void initOnlinePlayersRegionSafe() {
@@ -181,10 +188,24 @@ public final class AntiSeedCrackerPlugin extends JavaPlugin {
     }
 
     public void broadcastAlert(String message) {
-        Component alert = Component.text("[", NamedTextColor.DARK_GRAY)
-                .append(Component.text("ASC Alert", NamedTextColor.RED))
-                .append(Component.text("] ", NamedTextColor.DARK_GRAY))
-                .append(Component.text(message, NamedTextColor.YELLOW));
+        Component alert = Component.empty()
+                .append(ChatTheme.prefix())
+                .append(Component.text("▲ ", ChatTheme.FAIL))
+                .append(Component.text(message, ChatTheme.WARN));
+        broadcastComponentAlert(alert);
+    }
+
+    public void broadcastReconAlert(String playerName, String summary) {
+        Component alert = Component.empty()
+                .append(ChatTheme.prefix())
+                .append(Component.text("▲ Recon ", ChatTheme.FAIL))
+                .append(Component.text(summary + " ", ChatTheme.WARN))
+                .append(ChatTheme.runButton("Inspect", "/asc inspect " + playerName,
+                        "Click to run /asc inspect " + playerName, ChatTheme.BRAND));
+        broadcastComponentAlert(alert);
+    }
+
+    private void broadcastComponentAlert(Component alert) {
         for (Player staff : getServer().getOnlinePlayers()) {
             if (staff.hasPermission(PERM_ALERTS)) {
                 FoliaSchedulerUtil.runForEntity(this, staff, () -> {
@@ -276,16 +297,13 @@ public final class AntiSeedCrackerPlugin extends JavaPlugin {
             if (globalSoundCoordInterceptor != null) {
                 globalSoundCoordInterceptor.clearAll();
             }
-            if (PlatformUtil.IS_PAPER) {
-                try {
-                    getServer().getGlobalRegionScheduler().cancelTasks(this);
-                    getServer().getAsyncScheduler().cancelTasks(this);
-                } catch (Exception ignored) { }
-            } else {
-                try {
-                    getServer().getScheduler().cancelTasks(this);
-                } catch (Exception ignored) { }
+            if (mapSeedInterceptor != null) {
+                mapSeedInterceptor.clearTrackedMapIds();
             }
+            if (antiEspInterceptor != null) {
+                antiEspInterceptor.clearAll();
+            }
+            FoliaSchedulerUtil.cancelAllTasks(this);
             if (databaseManager != null) {
                 databaseManager.close();
                 databaseManager = null;
@@ -333,6 +351,11 @@ public final class AntiSeedCrackerPlugin extends JavaPlugin {
             if (seedIntegrityTask != null) seedIntegrityTask.stop();
             unregisterListeners();
 
+            try (InputStream defaults = getResource("config.yml")) {
+                ConfigMigrator.migrateIfNeeded(configFile, defaults, getLogger());
+            } catch (Exception e) {
+                getLogger().warning("Config migration during reload skipped: " + e.getMessage());
+            }
             reloadConfig();
             pluginConfig = new PluginConfig(getConfig());
 
@@ -453,6 +476,8 @@ public final class AntiSeedCrackerPlugin extends JavaPlugin {
     public LootTableRngProtector          getLootTableRngProtector()        { return lootTableRngProtector; }
     public EnchantmentPacketInterceptor   getEnchantmentPacketInterceptor() { return enchantmentPacketInterceptor; }
     public GlobalSoundCoordInterceptor    getGlobalSoundCoordInterceptor()  { return globalSoundCoordInterceptor; }
+    public MapSeedInterceptor             getMapSeedInterceptor()           { return mapSeedInterceptor; }
+    public AntiEspInterceptor             getAntiEspInterceptor()           { return antiEspInterceptor; }
     public EndSpikeProtector              getEndSpikeProtector()            { return endSpikeProtector; }
     public DatabaseManager                getDatabaseManager()              { return databaseManager; }
     public UpdateChecker                  getUpdateChecker()                { return updateChecker; }

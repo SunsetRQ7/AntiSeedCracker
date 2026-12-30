@@ -3,6 +3,7 @@ package me.sunsetrqsv.antiseedcracker.listeners;
 import me.sunsetrqsv.antiseedcracker.AntiSeedCrackerPlugin;
 import me.sunsetrqsv.antiseedcracker.database.DatabaseManager;
 import me.sunsetrqsv.antiseedcracker.scheduler.FoliaSchedulerUtil;
+import me.sunsetrqsv.antiseedcracker.util.PaperCompatBridge;
 import org.bukkit.Location;
 import org.bukkit.World;
 import org.bukkit.entity.EnderSignal;
@@ -15,11 +16,12 @@ import org.bukkit.event.entity.ProjectileLaunchEvent;
 import org.bukkit.util.Vector;
 
 import java.util.UUID;
-import java.util.concurrent.ThreadLocalRandom;
 
 public final class EyeOfEnderProtector implements Listener {
 
-    private static final double EYE_JITTER_RADIANS = Math.toRadians(8.0);
+    private static final double DP_LAPLACE_SCALE_B = 18.0;
+    private static final int    DP_MAX_CLAMP       = 40;
+    private static final double TAPER_RADIUS       = 64.0;
 
     private final AntiSeedCrackerPlugin plugin;
 
@@ -53,9 +55,18 @@ public final class EyeOfEnderProtector implements Listener {
                 max
         );
 
-        final int targetX = fakeXyz[0];
+        double dist = Math.hypot(fakeXyz[0] - eyeLoc.getBlockX(), fakeXyz[2] - eyeLoc.getBlockZ());
+        int dpX = 0;
+        int dpZ = 0;
+        if (dist > TAPER_RADIUS) {
+            double taper = Math.min(1.0, (dist - TAPER_RADIUS) / 136.0);
+            String cellCtx = world.getUID() + ":" + (fakeXyz[0] >> 4) + ":" + (fakeXyz[2] >> 4);
+            dpX = (int) Math.round(plugin.getSeedManager().deriveDeterministicDpOffset(cellCtx + ":x", DP_LAPLACE_SCALE_B, DP_MAX_CLAMP) * taper);
+            dpZ = (int) Math.round(plugin.getSeedManager().deriveDeterministicDpOffset(cellCtx + ":z", DP_LAPLACE_SCALE_B, DP_MAX_CLAMP) * taper);
+        }
+        final int targetX = fakeXyz[0] + dpX;
         final int finalY  = fakeXyz[1];
-        final int targetZ = fakeXyz[2];
+        final int targetZ = fakeXyz[2] + dpZ;
 
         try {
             applyRedirect(eye, world, targetX, finalY, targetZ);
@@ -91,19 +102,15 @@ public final class EyeOfEnderProtector implements Listener {
 
             double ndx = dx / distTarget;
             double ndz = dz / distTarget;
-            double jitter = (ThreadLocalRandom.current().nextDouble() * 2.0 - 1.0) * EYE_JITTER_RADIANS;
-            double cos = Math.cos(jitter);
-            double sin = Math.sin(jitter);
-
             eye.setVelocity(new Vector(
-                    (ndx * cos - ndz * sin) * speed,
+                    ndx * speed,
                     eye.getVelocity().getY(),
-                    (ndx * sin + ndz * cos) * speed
+                    ndz * speed
             ));
         }
 
         // Paper 2-arg overload (update=false) preserves vanilla shatter probability and despawn timer.
-        eye.setTargetLocation(new Location(world, targetX + 0.5, targetY, targetZ + 0.5), false);
+        PaperCompatBridge.setEyeTargetPreservingVanilla(eye, new Location(world, targetX + 0.5, targetY, targetZ + 0.5));
     }
 
     public void unregister() {

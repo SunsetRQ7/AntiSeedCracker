@@ -1,4 +1,4 @@
-config_version: 6
+config_version: 8
 stealth_mode: true
 
 command_protection:
@@ -20,6 +20,32 @@ coordinate_protection:
   spoof_distant_thunder: true
   thunder_max_unspoofed_distance: 128
 
+anti_esp:
+  # Dedicated Netty-level Anti-ESP shield (Folia-safe, zero vanilla gameplay breakage).
+  enabled: true
+  # Strips durability, enchantment levels (preserving visual glint), lodestone coords, and nested shulker/bundle data on non-self equipment.
+  obfuscate_equipment: true
+  # Scrubs lodestone coordinates and nested shulker/bundle/loot metadata on dropped items and item frames.
+  scrub_dropped_items: true
+  # Strips LootTable and LootTableSeed NBT tags from outbound block-entity packets.
+  strip_block_entity_loot_seed: true
+  # Masks other players' max_health, armor, and armor_toughness attributes without affecting movement/physics.
+  mask_other_player_attributes: true
+  # Masks other players' living health metadata (preserving 0.0f death state; never touches mobs/bosses/self).
+  mask_other_player_health: true
+  # Zero-oracle health spoofing mode: QUANTIZED (coarse plausible buckets 20/14/8 HP) or FIXED_FULL (constant 20.0f).
+  health_spoof_mode: QUANTIZED
+  # Scrubs other players' potion effect amplifiers (26.x i16) and exact durations while preserving visible combat particles.
+  scrub_potion_effects: true
+  # Scrubs other players' absorption hearts and underwater air ticks to defeat Nametags/Health-ESP.
+  scrub_absorption_and_air: true
+  # Clamps non-self equipment stack counts to 1 so ESP cannot count totems/golden apples/crystals (dropped items untouched).
+  sanitize_equipment_count: true
+  # Preserves minecraft:damage on minecraft:elytra so broken-elytra textures still render accurately (Paper 26.x rule).
+  preserve_elytra_damage: true
+  # Opt-in: also strip CUSTOM_DATA on non-self items (keep false if you use ItemsAdder/Oraxen/custom resource-pack models).
+  strip_custom_data: false
+
 enchantment_rng:
   enabled: true
   mask_window_property: true
@@ -32,14 +58,14 @@ config_auditor:
   run_on_startup: true
 
 structure_protection:
-  # Enabled by default for full parity with v3.x. Set to false if you want untouched vanilla End pillars.
+  # Shuffles End pillar heights while preserving iron-bar cages. Set false to leave End pillars untouched.
   end_spikes:
     enabled: true
     worlds:
       - world_the_end
     modify_world: true
 
-  # Enabled by default for full parity with v3.x. Set to false if you want untouched End City glass blocks.
+  # Replaces End City glass patterns. Set false to leave End City glass blocks untouched.
   end_cities:
     enabled: true
     worlds:
@@ -68,7 +94,7 @@ structure_recon_monitor:
   tracked_structures: []
 
 eye_of_ender_protection:
-  # Enabled by default for full parity with v3.x. Set to false if players should locate real strongholds via Eyes.
+  # Redirects Eyes of Ender to restart-stable fake strongholds using deterministic Discrete Laplace DP.
   enabled: true
   worlds:
     - world
@@ -76,7 +102,7 @@ eye_of_ender_protection:
   fake_stronghold_max_distance: 4000
 
 treasure_map_protection:
-  # Enabled by default for full parity with v3.x. Set to false if players should use vanilla buried treasure/explorer maps.
+  # Scrubs structure explorer map markers across 8 packet channels (including Abandoned Camp maps).
   enabled: true
   scrub_item_components: true
   scrub_merchant_offers: true

@@ -15,14 +15,14 @@ import java.util.List;
 import java.util.logging.Logger;
 
 /**
- * Non-destructive config migrator for upgrades from legacy 3.x/4.x/5.x installations to 5.4.0.
+ * Non-destructive config migrator for upgrades from legacy installations to v6.6.0.
  * Creates a timestamped backup before adding missing keys, copies default comments onto newly
  * added keys, replaces the legacy Modrinth ID placeholder, and writes atomically via a unique
  * temp file so customized values are never lost.
  */
 public final class ConfigMigrator {
 
-    public static final int CURRENT_VERSION = 6;
+    public static final int CURRENT_VERSION = 8;
     static final String LEGACY_MODRINTH_PLACEHOLDER = "YOUR_MODRINTH_PROJECT_ID";
     static final String REAL_MODRINTH_ID            = "gQUW81Bf";
 

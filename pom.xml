@@ -6,11 +6,11 @@
 
     <groupId>me.sunsetrqsv</groupId>
     <artifactId>AntiSeedCracker</artifactId>
-    <version>6.4.0</version>
+    <version>6.6.0</version>
     <packaging>jar</packaging>
 
     <name>AntiSeedCracker</name>
-    <description>World-seed protection, runtime verification, public API, and server config auditing for Paper, Purpur, Folia, Leaf, and Canvas 26.1-26.4.1</description>
+    <description>World-seed protection, runtime verification, public API, and server config auditing for Paper, Purpur, Folia, Leaf, Canvas, Spigot, and CraftBukkit 26.1-26.4.1</description>
     <url>https://github.com/SunsetRQ7/AntiSeedCracker</url>
 
     <developers>
@@ -55,7 +55,7 @@
         <dependency>
             <groupId>dev.folia</groupId>
             <artifactId>folia-api</artifactId>
-            <version>26.3.build.31-stable</version>
+            <version>26.1.2.build.8-stable</version>
             <scope>provided</scope>
         </dependency>
 
@@ -78,6 +78,55 @@
             <artifactId>gson</artifactId>
             <version>2.14.0</version>
             <scope>provided</scope>
+        </dependency>
+
+        <dependency>
+            <groupId>net.kyori</groupId>
+            <artifactId>adventure-api</artifactId>
+            <version>4.26.1</version>
+            <scope>compile</scope>
+        </dependency>
+
+        <dependency>
+            <groupId>net.kyori</groupId>
+            <artifactId>adventure-key</artifactId>
+            <version>4.26.1</version>
+            <scope>compile</scope>
+        </dependency>
+
+        <dependency>
+            <groupId>net.kyori</groupId>
+            <artifactId>adventure-text-minimessage</artifactId>
+            <version>4.26.1</version>
+            <scope>compile</scope>
+        </dependency>
+
+        <dependency>
+            <groupId>net.kyori</groupId>
+            <artifactId>adventure-text-serializer-legacy</artifactId>
+            <version>4.26.1</version>
+            <scope>compile</scope>
+        </dependency>
+
+        <dependency>
+            <groupId>net.kyori</groupId>
+            <artifactId>adventure-text-serializer-gson</artifactId>
+            <version>4.26.1</version>
+            <scope>compile</scope>
+        </dependency>
+
+        <dependency>
+            <groupId>net.kyori</groupId>
+            <artifactId>adventure-text-serializer-plain</artifactId>
+            <version>4.26.1</version>
+            <scope>compile</scope>
+        </dependency>
+
+        <dependency>
+            <groupId>net.kyori</groupId>
+            <artifactId>adventure-text-logger-slf4j</artifactId>
+            <version>4.26.1</version>
+            <scope>compile</scope>
         </dependency>
 
         <dependency>
@@ -187,6 +236,8 @@
                     <artifactSet>
                         <excludes>
                             <exclude>io.netty:*</exclude>
+                            <exclude>org.slf4j:*</exclude>
+                            <exclude>com.google.auto.service:*</exclude>
                         </excludes>
                     </artifactSet>
                     <relocations>
@@ -203,11 +254,12 @@
                             <shadedPattern>me.sunsetrqsv.antiseedcracker.lib.examination</shadedPattern>
                         </relocation>
                         <relocation>
-                            <pattern>net.kyori.adventure.nbt</pattern>
-                            <shadedPattern>me.sunsetrqsv.antiseedcracker.lib.adventure.nbt</shadedPattern>
-                            <excludes>
-                                <exclude>net.kyori.adventure.nbt.api.**</exclude>
-                            </excludes>
+                            <pattern>net.kyori.adventure</pattern>
+                            <shadedPattern>me.sunsetrqsv.antiseedcracker.lib.adventure</shadedPattern>
+                        </relocation>
+                        <relocation>
+                            <pattern>net.kyori.option</pattern>
+                            <shadedPattern>me.sunsetrqsv.antiseedcracker.lib.option</shadedPattern>
                         </relocation>
                         <relocation>
                             <pattern>org.bstats</pattern>
@@ -233,14 +285,6 @@
                                 <exclude>META-INF/*.RSA</exclude>
                                 <exclude>**/module-info.class</exclude>
                             </excludes>
-                        </filter>
-                        <filter>
-                            <artifact>net.kyori:adventure-api</artifact>
-                            <excludes><exclude>**</exclude></excludes>
-                        </filter>
-                        <filter>
-                            <artifact>net.kyori:adventure-key</artifact>
-                            <excludes><exclude>**</exclude></excludes>
                         </filter>
                         <filter>
                             <artifact>org.jetbrains:annotations</artifact>

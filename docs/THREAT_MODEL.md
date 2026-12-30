@@ -1,4 +1,4 @@
-# AntiSeedCracker Threat Model (`v6.3.0`)
+# AntiSeedCracker Threat Model (`v6.6.0`)
 
 This document defines the adversary capabilities, STRIDE threat surface, honest mitigation boundaries, and automated empirical proofs for AntiSeedCracker on Minecraft `26.1`–`26.4.1`.
 

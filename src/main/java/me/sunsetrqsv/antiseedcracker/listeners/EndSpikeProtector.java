@@ -3,6 +3,7 @@ package me.sunsetrqsv.antiseedcracker.listeners;
 import me.sunsetrqsv.antiseedcracker.AntiSeedCrackerPlugin;
 import me.sunsetrqsv.antiseedcracker.database.DatabaseManager;
 import me.sunsetrqsv.antiseedcracker.scheduler.FoliaSchedulerUtil;
+import me.sunsetrqsv.antiseedcracker.util.PaperCompatBridge;
 import org.bukkit.Bukkit;
 import org.bukkit.Location;
 import org.bukkit.Material;
@@ -139,7 +140,7 @@ public final class EndSpikeProtector implements Listener {
                 if (adjustPillar(world, center[0], center[1], newHeight)) {
                     modifiedCount.incrementAndGet();
                 }
-                if (remaining.decrementAndGet() == 0 && modifiedCount.get() > 0) {
+                if (remaining.decrementAndGet() == 0 && modifiedCount.get() == VANILLA_HEIGHTS.length) {
                     FoliaSchedulerUtil.runAtChunk(plugin, world, 0, 0, () -> {
                         world.getPersistentDataContainer()
                                 .set(modifiedKey, PersistentDataType.BOOLEAN, true);
@@ -207,13 +208,19 @@ public final class EndSpikeProtector implements Listener {
         return true;
     }
 
+    private static boolean isBlockAccessible(World world, int x, int z) {
+        int cx = x >> 4;
+        int cz = z >> 4;
+        return world.isChunkLoaded(cx, cz) && PaperCompatBridge.isOwnedByCurrentRegion(world, cx, cz);
+    }
+
     private static int measureObsidianRadius(World world, int cx, int y, int cz) {
         int best = 2;
         int[][] dirs = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}};
         for (int[] d : dirs) {
             int r = 1;
             while (r <= 5
-                    && world.isChunkLoaded((cx + d[0] * r) >> 4, (cz + d[1] * r) >> 4)
+                    && isBlockAccessible(world, cx + d[0] * r, cz + d[1] * r)
                     && world.getBlockAt(cx + d[0] * r, y, cz + d[1] * r).getType() == Material.OBSIDIAN) {
                 r++;
             }
@@ -226,7 +233,7 @@ public final class EndSpikeProtector implements Listener {
         int rSq = radius * radius + 1;
         for (int dx = -radius; dx <= radius; dx++) {
             for (int dz = -radius; dz <= radius; dz++) {
-                if (dx * dx + dz * dz <= rSq && world.isChunkLoaded((cx + dx) >> 4, (cz + dz) >> 4)) {
+                if (dx * dx + dz * dz <= rSq && isBlockAccessible(world, cx + dx, cz + dz)) {
                     Block b = world.getBlockAt(cx + dx, y, cz + dz);
                     if (b.getType() == Material.AIR || b.getType() == Material.IRON_BARS) {
                         b.setType(Material.OBSIDIAN, false);
@@ -237,11 +244,11 @@ public final class EndSpikeProtector implements Listener {
     }
 
     private static boolean hasIronBarCage(World world, int cx, int capY, int cz) {
-        return world.getBlockAt(cx + 2, capY + 1, cz).getType() == Material.IRON_BARS
-                || world.getBlockAt(cx - 2, capY + 1, cz).getType() == Material.IRON_BARS
-                || world.getBlockAt(cx, capY + 1, cz + 2).getType() == Material.IRON_BARS
-                || world.getBlockAt(cx, capY + 1, cz - 2).getType() == Material.IRON_BARS
-                || world.getBlockAt(cx, capY + 3, cz).getType() == Material.IRON_BARS;
+        return (isBlockAccessible(world, cx + 2, cz) && world.getBlockAt(cx + 2, capY + 1, cz).getType() == Material.IRON_BARS)
+                || (isBlockAccessible(world, cx - 2, cz) && world.getBlockAt(cx - 2, capY + 1, cz).getType() == Material.IRON_BARS)
+                || (isBlockAccessible(world, cx, cz + 2) && world.getBlockAt(cx, capY + 1, cz + 2).getType() == Material.IRON_BARS)
+                || (isBlockAccessible(world, cx, cz - 2) && world.getBlockAt(cx, capY + 1, cz - 2).getType() == Material.IRON_BARS)
+                || (isBlockAccessible(world, cx, cz) && world.getBlockAt(cx, capY + 3, cz).getType() == Material.IRON_BARS);
     }
 
     private static void buildIronBarCage(World world, int cx, int capY, int cz) {
@@ -249,7 +256,7 @@ public final class EndSpikeProtector implements Listener {
             for (int dz = -2; dz <= 2; dz++) {
                 boolean isWall = Math.abs(dx) == 2 || Math.abs(dz) == 2;
                 for (int dy = 1; dy <= 3; dy++) {
-                    if ((isWall || dy == 3) && world.isChunkLoaded((cx + dx) >> 4, (cz + dz) >> 4)) {
+                    if ((isWall || dy == 3) && isBlockAccessible(world, cx + dx, cz + dz)) {
                         world.getBlockAt(cx + dx, capY + dy, cz + dz).setType(Material.IRON_BARS, true);
                     }
                 }
@@ -260,7 +267,7 @@ public final class EndSpikeProtector implements Listener {
     private static void clearPillarLayer(World world, int cx, int y, int cz, int radius) {
         for (int dx = -radius; dx <= radius; dx++) {
             for (int dz = -radius; dz <= radius; dz++) {
-                if (!world.isChunkLoaded((cx + dx) >> 4, (cz + dz) >> 4)) continue;
+                if (!isBlockAccessible(world, cx + dx, cz + dz)) continue;
                 Block b = world.getBlockAt(cx + dx, y, cz + dz);
                 Material type = b.getType();
                 if (type == Material.OBSIDIAN || type == Material.IRON_BARS || type == Material.FIRE) {

@@ -40,7 +40,7 @@ public final class UpdateChecker {
     public UpdateChecker(AntiSeedCrackerPlugin plugin, String projectId) {
         this.plugin         = plugin;
         this.log            = plugin.getLogger();
-        this.currentVersion = plugin.getPluginMeta().getVersion();
+        this.currentVersion = PlatformUtil.getPluginVersion(plugin);
         this.projectId      = projectId;
     }
 

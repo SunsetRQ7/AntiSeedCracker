@@ -60,7 +60,7 @@ final class ConfigMigratorTest {
 
         // Verify existing user choices were preserved while new v6 keys & Modrinth ID were applied
         YamlConfiguration updated = YamlConfiguration.loadConfiguration(cfgFile.toFile());
-        assertEquals(6, updated.getInt("config_version"));
+        assertEquals(ConfigMigrator.CURRENT_VERSION, updated.getInt("config_version"));
         assertFalse(updated.getBoolean("seed_obfuscation.intercept_login"));
         assertEquals(9, updated.getInt("structure_recon_monitor.threshold"));
         assertEquals(5, updated.getInt("structure_recon_monitor.teleport_grace_seconds"));

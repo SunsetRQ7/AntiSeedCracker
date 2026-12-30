@@ -1,4 +1,4 @@
-# AntiSeedCracker Architecture (`v6.3.0`)
+# AntiSeedCracker Architecture (`v6.6.0`)
 
 AntiSeedCracker is a multi-layer, Folia-native, zero-friction seed and coordinate protection platform for Paper, Purpur, Folia, Leaf, and Canvas `26.1`–`26.4.1` running on **Java 25**.
 
@@ -7,7 +7,7 @@ AntiSeedCracker is a multi-layer, Folia-native, zero-friction seed and coordinat
 1. **Balanced Default Hardening with Instant Toggles**: Core stealth layers, Explorer Map Scrubber, End Spikes, End Cities, and Eye of Ender redirection are enabled by default (all individually toggleable via `/asc toggle <feature>`), while underground Slime Chunk suppression remains strictly opt-in (`false`).
 2. **Alert-Only Behavioral Detection**: Recon Intelligence 2.0 never auto-bans, kicks, or throttles players. Staff receive explainable telemetry via `/asc inspect <player>` and third-party plugins can intercept `ReconAlertEvent`.
 3. **Strict Thread Ownership (Paper, Folia, Netty)**: Netty packet interceptors never invoke Bukkit region-bound APIs (`player.getWorld()`, `player.getLocation()`, `chunk.getStructures()`). All cross-thread state uses immutable snapshots, `ConcurrentHashMap`, `LongAdder`, or `AtomicBoolean`.
-4. **Evidence Over Config Booleans**: `/asc verify` executes 8 non-destructive `<5ms` runtime probes against live module logic and reports honest states (`PASS`, `NATIVE`, `WARNING`, `FAIL`, `OPT-IN`, `UNVERIFIED`).
+4. **Evidence Over Config Booleans**: `/asc verify` executes 9 non-destructive `<10ms` runtime probes against live module logic and reports honest states (`PASS`, `NATIVE`, `WARNING`, `FAIL`, `OPT-IN`, `UNVERIFIED`).
 
 ## Module Topology
 

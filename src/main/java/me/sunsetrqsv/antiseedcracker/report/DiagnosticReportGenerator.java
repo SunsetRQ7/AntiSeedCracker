@@ -155,7 +155,7 @@ public final class DiagnosticReportGenerator {
                 Runtime.version().feature(),
                 Bukkit.getOnlineMode(),
                 bucketPlayerCount(Bukkit.getOnlinePlayers().size()),
-                sanitizeText(plugin.getPluginMeta().getVersion(), 32),
+                sanitizeText(PlatformUtil.getPluginVersion(plugin), 32),
                 plugin.isPacketEventsInitialized(),
                 List.copyOf(detectedCompat),
                 verification,
@@ -291,6 +291,7 @@ public final class DiagnosticReportGenerator {
             auditMap.put("anti_xray_enabled", a.paperAntiXrayEnabled());
             auditMap.put("item_obfuscation_enabled", a.paperItemObfuscationEnabled());
             auditMap.put("sanitizer_bypass_risk", a.paperSanitizerBypassRisk());
+            auditMap.put("lodestone_unobfuscated", a.paperLodestoneUnobfuscated());
             auditMap.put("bedrock_datapack_detected", a.bedrockDatapackDetected());
         } else {
             auditMap.put("grade", "UNAUDITED");
@@ -308,66 +309,166 @@ public final class DiagnosticReportGenerator {
         int warns  = v != null ? v.warnings() : 0;
         int fails  = v != null ? v.failures() : 0;
         int optIns = v != null ? v.optIns() : 0;
+        long totalMicros = v != null ? v.totalDurationMicros() : 0L;
+        String totalMsFmt = String.format(Locale.ROOT, "%.2f ms", totalMicros / 1000.0);
 
-        StringBuilder sb = new StringBuilder(4096);
+        WorldConfigAuditor.AuditReport audit = snap.configAudit();
+        String grade = audit != null ? sanitizeText(audit.grade(), 16) : "UNAUDITED";
+        String gradeClass = switch (grade) {
+            case "A+" -> "status-pass";
+            case "A"  -> "status-native";
+            case "B"  -> "status-warning";
+            case "C", "D" -> "status-fail";
+            default   -> "status-optin";
+        };
+
+        StringBuilder sb = new StringBuilder(8192);
         sb.append("<!doctype html>\n<html lang=\"en\">\n<head>\n")
           .append("  <meta charset=\"utf-8\">\n")
+          .append("  <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n")
           .append("  <meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; style-src 'unsafe-inline'; img-src data:; form-action 'none'; base-uri 'none';\">\n")
           .append("  <meta name=\"referrer\" content=\"no-referrer\">\n")
           .append("  <title>AntiSeedCracker Diagnostic Report</title>\n")
           .append("  <style>\n")
-          .append("    body{background:#0b0e11;color:#e6edf3;font-family:system-ui,-apple-system,sans-serif;margin:24px;line-height:1.5}\n")
-          .append("    .card{max-width:920px;margin:0 auto;background:#11161d;border:1px solid #222933;border-radius:12px;padding:20px 24px}\n")
-          .append("    .hdr{display:flex;justify-content:space-between;align-items:center;border-bottom:1px solid #222933;padding-bottom:12px;margin-bottom:16px}\n")
-          .append("    h1{font-size:20px;margin:0}\n")
-          .append("    .pill{padding:4px 12px;border-radius:999px;font-weight:700;font-size:12px;display:inline-block}\n")
-          .append("    .status-pass{background:#103824;color:#34d399}\n")
-          .append("    .status-native{background:#0f2e3a;color:#38bdf8}\n")
-          .append("    .status-warning{background:#3f260c;color:#fb923c}\n")
-          .append("    .status-fail{background:#451217;color:#f87171}\n")
-          .append("    .status-optin{background:#232a35;color:#9ca3af}\n")
-          .append("    .meta{color:#9ca3af;font-size:13px;margin:0 0 16px}\n")
-          .append("    table{width:100%;border-collapse:collapse;font-size:14px}\n")
-          .append("    th,td{padding:10px 12px;border-bottom:1px solid #222933;text-align:left;vertical-align:top}\n")
-          .append("    th{color:#9ca3af;font-weight:600;font-size:12px;text-transform:uppercase;letter-spacing:.04em}\n")
-          .append("    code{background:#1a212b;padding:2px 6px;border-radius:4px;font-size:12px}\n")
-          .append("    .foot{color:#8b949e;font-size:12px;margin-top:16px}\n")
-          .append("  </style>\n</head>\n<body>\n<div class=\"card\">\n")
-          .append("  <div class=\"hdr\">\n")
-          .append("    <h1>Protection Verification</h1>\n")
-          .append("    <span class=\"pill ").append(fails > 0 ? "status-fail" : (warns > 0 ? "status-warning" : "status-pass")).append("\">")
+          .append("    :root{--bg:#0b0f14;--surface:#111722;--surface-2:#172030;--border:#233044;--text:#f1f5f9;--muted:#94a3b8;--brand:#5eead4;--pass-bg:#0d3320;--pass-fg:#4ade80;--native-bg:#0c2d42;--native-fg:#38bdf8;--warn-bg:#3b2609;--warn-fg:#fbbf24;--fail-bg:#3f1218;--fail-fg:#f87171;--opt-bg:#1e293b;--opt-fg:#94a3b8}\n")
+          .append("    @media (prefers-color-scheme:light){:root{--bg:#f8fafc;--surface:#ffffff;--surface-2:#f1f5f9;--border:#cbd5e1;--text:#0f172a;--muted:#475569;--brand:#0f766e;--pass-bg:#dcfce7;--pass-fg:#166534;--native-bg:#e0f2fe;--native-fg:#075985;--warn-bg:#fef3c7;--warn-fg:#92400e;--fail-bg:#fee2e2;--fail-fg:#991b1b;--opt-bg:#e2e8f0;--opt-fg:#334155}}\n")
+          .append("    *{box-sizing:border-box}\n")
+          .append("    body{background:var(--bg);color:var(--text);font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;margin:0;padding:24px 16px;line-height:1.5}\n")
+          .append("    .wrap{max-width:980px;margin:0 auto;display:flex;flex-direction:column;gap:16px}\n")
+          .append("    .card{background:var(--surface);border:1px solid var(--border);border-radius:14px;padding:20px 22px}\n")
+          .append("    .hdr{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:12px;border-bottom:1px solid var(--border);padding-bottom:14px;margin-bottom:16px}\n")
+          .append("    h1{font-size:20px;margin:0;letter-spacing:-.01em}\n")
+          .append("    h2{font-size:14px;text-transform:uppercase;letter-spacing:.06em;color:var(--muted);margin:0 0 12px}\n")
+          .append("    .brand{color:var(--brand);font-weight:800}\n")
+          .append("    .pill{padding:4px 11px;border-radius:999px;font-weight:700;font-size:12px;display:inline-flex;align-items:center;gap:5px;white-space:nowrap}\n")
+          .append("    .status-pass{background:var(--pass-bg);color:var(--pass-fg)}\n")
+          .append("    .status-native{background:var(--native-bg);color:var(--native-fg)}\n")
+          .append("    .status-warning{background:var(--warn-bg);color:var(--warn-fg)}\n")
+          .append("    .status-fail{background:var(--fail-bg);color:var(--fail-fg)}\n")
+          .append("    .status-optin{background:var(--opt-bg);color:var(--opt-fg)}\n")
+          .append("    .meta{color:var(--muted);font-size:13px;margin:0;display:flex;flex-wrap:wrap;gap:8px 14px}\n")
+          .append("    .kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:12px}\n")
+          .append("    .kpi{background:var(--surface-2);border:1px solid var(--border);border-radius:10px;padding:12px 14px}\n")
+          .append("    .kpi-label{font-size:11px;text-transform:uppercase;letter-spacing:.05em;color:var(--muted)}\n")
+          .append("    .kpi-val{font-size:22px;font-weight:800;margin-top:4px;font-variant-numeric:tabular-nums}\n")
+          .append("    .kpi-sub{font-size:12px;color:var(--muted);margin-top:2px}\n")
+          .append("    table{width:100%;border-collapse:collapse;font-size:13.5px}\n")
+          .append("    th,td{padding:10px 10px;border-bottom:1px solid var(--border);text-align:left;vertical-align:top}\n")
+          .append("    th{color:var(--muted);font-weight:600;font-size:11.5px;text-transform:uppercase;letter-spacing:.05em}\n")
+          .append("    .num{font-variant-numeric:tabular-nums;white-space:nowrap;color:var(--muted)}\n")
+          .append("    code{background:var(--surface-2);padding:2px 6px;border-radius:5px;font-size:12px;font-family:ui-monospace,SFMono-Regular,Menlo,monospace}\n")
+          .append("    .grid2{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:10px}\n")
+          .append("    .kv{background:var(--surface-2);border:1px solid var(--border);border-radius:8px;padding:9px 12px;display:flex;justify-content:space-between;align-items:center;gap:8px;font-size:13px}\n")
+          .append("    .chips{display:flex;flex-wrap:wrap;gap:8px}\n")
+          .append("    .chip{background:var(--surface-2);border:1px solid var(--border);border-radius:999px;padding:4px 10px;font-size:12px;color:var(--text)}\n")
+          .append("    .bar-row{display:grid;grid-template-columns:190px 1fr 64px;align-items:center;gap:10px;margin:7px 0;font-size:13px}\n")
+          .append("    .bar-track{background:var(--surface-2);border-radius:999px;height:8px;overflow:hidden}\n")
+          .append("    .bar-fill{background:var(--brand);height:100%;border-radius:999px}\n")
+          .append("    .foot{color:var(--muted);font-size:12px;text-align:center;margin:4px 0 0}\n")
+          .append("    @media (max-width:680px){thead{display:none}tr{display:block;border:1px solid var(--border);border-radius:10px;margin-bottom:10px;padding:10px}td{display:block;border:0;padding:3px 0}.bar-row{grid-template-columns:1fr 56px}.bar-track{grid-column:1 / -1}}\n")
+          .append("    @media print{body{background:#fff;color:#000;padding:0}.card{border:1px solid #cbd5e1;break-inside:avoid}}\n")
+          .append("  </style>\n</head>\n<body>\n<main class=\"wrap\">\n");
+
+        // Header + KPI card
+        sb.append("  <section class=\"card\">\n")
+          .append("    <div class=\"hdr\">\n")
+          .append("      <h1><span class=\"brand\">AntiSeedCracker</span> Diagnostic Report</h1>\n")
+          .append("      <span class=\"pill ").append(fails > 0 ? "status-fail" : (warns > 0 ? "status-warning" : "status-pass")).append("\">")
           .append(passed).append("/").append(total).append(" active passed")
           .append(warns > 0 ? " &middot; " + warns + " warn" : "")
           .append(fails > 0 ? " &middot; " + fails + " fail" : "")
           .append(optIns > 0 ? " &middot; " + optIns + " opt-in" : "")
-          .append("</span>\n  </div>\n")
-          .append("  <p class=\"meta\">AntiSeedCracker <code>v").append(htmlEscape(sanitizeText(snap.pluginVersion(), 32)))
-          .append("</code> &middot; ").append(htmlEscape(sanitizeText(snap.serverSoftware(), 32)))
-          .append(" <code>").append(htmlEscape(sanitizeText(snap.minecraftVersion(), 32)))
-          .append("</code> &middot; Java ").append(snap.javaMajor())
-          .append(" &middot; Players: <code>").append(htmlEscape(sanitizeText(snap.playerCountBucket(), 16)))
-          .append("</code> &middot; Report ID: <code>").append(htmlEscape(sanitizeHexId(snap.reportId())))
-          .append("</code> &middot; Generated: <code>").append(htmlEscape(sanitizeText(snap.generatedAtUtc(), 32)))
-          .append("</code></p>\n")
-          .append("  <table>\n    <thead><tr><th>Status</th><th>Layer</th><th>Evidence</th><th>Runtime Details</th></tr></thead>\n    <tbody>\n");
+          .append("</span>\n    </div>\n")
+          .append("    <div class=\"kpis\">\n")
+          .append("      <div class=\"kpi\"><div class=\"kpi-label\">Active Probes</div><div class=\"kpi-val\">")
+          .append(passed).append("/").append(total).append("</div><div class=\"kpi-sub\">")
+          .append(warns).append(" warn &middot; ").append(fails).append(" fail &middot; ").append(optIns).append(" opt-in</div></div>\n")
+          .append("      <div class=\"kpi\"><div class=\"kpi-label\">Config Posture</div><div class=\"kpi-val\"><span class=\"pill ")
+          .append(gradeClass).append("\">").append(htmlEscape(grade)).append("</span></div><div class=\"kpi-sub\">Worldgen &amp; Paper Audit</div></div>\n")
+          .append("      <div class=\"kpi\"><div class=\"kpi-label\">Probe Latency</div><div class=\"kpi-val\">")
+          .append(htmlEscape(totalMsFmt)).append("</div><div class=\"kpi-sub\">PacketEvents ")
+          .append(snap.packetEventsInitialized() ? "active" : "inactive").append("</div></div>\n")
+          .append("      <div class=\"kpi\"><div class=\"kpi-label\">Runtime</div><div class=\"kpi-val\">")
+          .append(htmlEscape(sanitizeText(snap.serverSoftware(), 32))).append("</div><div class=\"kpi-sub\">MC ")
+          .append(htmlEscape(sanitizeText(snap.minecraftVersion(), 32))).append(" &middot; Java ").append(snap.javaMajor())
+          .append(" &middot; ").append(snap.onlineMode() ? "online-mode" : "offline-mode").append("</div></div>\n")
+          .append("    </div>\n")
+          .append("    <p class=\"meta\" style=\"margin-top:14px\">")
+          .append("<span>Plugin <code>v").append(htmlEscape(sanitizeText(snap.pluginVersion(), 32))).append("</code></span>")
+          .append("<span>Players <code>").append(htmlEscape(sanitizeText(snap.playerCountBucket(), 16))).append("</code></span>")
+          .append("<span>Report ID <code>").append(htmlEscape(sanitizeHexId(snap.reportId()))).append("</code></span>")
+          .append("<span>Generated <code>").append(htmlEscape(sanitizeText(snap.generatedAtUtc(), 32))).append("</code></span>")
+          .append("</p>\n  </section>\n");
+
+        // Verification checks table
+        sb.append("  <section class=\"card\">\n")
+          .append("    <h2>Protection Verification</h2>\n")
+          .append("    <table>\n      <thead><tr><th>Status</th><th>Layer</th><th>Latency</th><th>Evidence</th><th>Runtime Details</th></tr></thead>\n      <tbody>\n");
 
         if (v != null) {
             for (CheckResult c : v.checks()) {
-                sb.append("      <tr>\n")
-                  .append("        <td><span class=\"pill ").append(statusCssClass(c.status())).append("\">")
+                sb.append("        <tr>\n")
+                  .append("          <td><span class=\"pill ").append(statusCssClass(c.status())).append("\">")
                   .append(htmlEscape(statusLabel(c.status()))).append("</span></td>\n")
-                  .append("        <td>").append(htmlEscape(sanitizeText(c.label(), 64))).append("</td>\n")
-                  .append("        <td><code>").append(htmlEscape(c.evidenceSource().name())).append("</code></td>\n")
-                  .append("        <td>").append(htmlEscape(sanitizeText(c.summary(), 180))).append("</td>\n")
-                  .append("      </tr>\n");
+                  .append("          <td><strong>").append(htmlEscape(sanitizeText(c.label(), 64))).append("</strong></td>\n")
+                  .append("          <td class=\"num\">").append(c.durationMicros()).append(" &micro;s</td>\n")
+                  .append("          <td><code>").append(htmlEscape(c.evidenceSource().name())).append("</code></td>\n")
+                  .append("          <td>").append(htmlEscape(sanitizeText(c.summary(), 180))).append("</td>\n")
+                  .append("        </tr>\n");
             }
         }
+        sb.append("      </tbody>\n    </table>\n  </section>\n");
 
-        sb.append("    </tbody>\n  </table>\n")
-          .append("  <p class=\"foot\">Sanitized for public GitHub issues (profile: <code>strict_public_github</code>). ")
+        // Config audit grid
+        if (audit != null) {
+            sb.append("  <section class=\"card\">\n    <h2>Worldgen &amp; Server Config Audit</h2>\n    <div class=\"grid2\">\n");
+            appendKv(sb, "Structure Seeds", audit.structuresHardened() ? "Hardened" : "Exposed", audit.structuresHardened());
+            appendKv(sb, "Feature Seeds", audit.paperFeatureSeedsRandom() ? "Random (" + audit.featureSeedsInWorldCount() + ")" : "Default", audit.paperFeatureSeedsRandom());
+            appendKv(sb, "Paper Anti-Xray", audit.paperAntiXrayEnabled() ? "Mode " + audit.paperAntiXrayEngineMode() : "Disabled", audit.paperAntiXrayEnabled());
+            appendKv(sb, "Paper Item Obfuscation", audit.paperItemObfuscationEnabled() ? "Enabled" : "Disabled", audit.paperItemObfuscationEnabled());
+            appendKv(sb, "Bedrock Datapack", audit.bedrockDatapackDetected() ? "Detected" : "Vanilla", audit.bedrockDatapackDetected());
+            appendKv(sb, "Paper #14587 Risk", audit.paperDualRandomBugRisk() ? "Detected" : "Clear", !audit.paperDualRandomBugRisk());
+            appendKv(sb, "Slime Chunk Seed", audit.exposedPaperSlimeSeed() ? "Default" : "Hardened", !audit.exposedPaperSlimeSeed());
+            appendKv(sb, "Lodestone Obfuscation", audit.paperLodestoneUnobfuscated() ? "Excluded" : "Protected", !audit.paperLodestoneUnobfuscated());
+            sb.append("    </div>\n  </section>\n");
+        }
+
+        // Compatibility plugins & event counters
+        if (snap.compatPlugins() != null && !snap.compatPlugins().isEmpty()) {
+            sb.append("  <section class=\"card\">\n    <h2>Detected Compatibility Plugins</h2>\n    <div class=\"chips\">\n");
+            for (String p : snap.compatPlugins()) {
+                sb.append("      <span class=\"chip\">").append(htmlEscape(sanitizeText(p, 32))).append("</span>\n");
+            }
+            sb.append("    </div>\n  </section>\n");
+        }
+
+        if (snap.eventCounters() != null && !snap.eventCounters().isEmpty()) {
+            long maxCount = 1L;
+            for (Long val : snap.eventCounters().values()) {
+                if (val != null && val > maxCount) maxCount = val;
+            }
+            sb.append("  <section class=\"card\">\n    <h2>Audit Event Counters</h2>\n");
+            for (Map.Entry<String, Long> e : snap.eventCounters().entrySet()) {
+                long count = e.getValue() != null ? Math.max(0L, e.getValue()) : 0L;
+                int pct = (int) Math.max(2L, Math.min(100L, Math.round((count * 100.0) / maxCount)));
+                sb.append("    <div class=\"bar-row\"><code>").append(htmlEscape(sanitizeText(e.getKey(), 48)))
+                  .append("</code><div class=\"bar-track\"><div class=\"bar-fill\" style=\"width:")
+                  .append(pct).append("%\"></div></div><span class=\"num\" style=\"text-align:right\">")
+                  .append(count).append("</span></div>\n");
+            }
+            sb.append("  </section>\n");
+        }
+
+        sb.append("  <p class=\"foot\">Sanitized for public GitHub issues (profile: <code>strict_public_github</code>). ")
           .append("World seeds, secret.key, server IPs, OS paths, player PII, and raw logs are strictly excluded.</p>\n")
-          .append("</div>\n</body>\n</html>\n");
+          .append("</main>\n</body>\n</html>\n");
         return sb.toString();
+    }
+
+    private static void appendKv(StringBuilder sb, String key, String value, boolean good) {
+        sb.append("      <div class=\"kv\"><span>").append(htmlEscape(key))
+          .append("</span><span class=\"pill ").append(good ? "status-pass" : "status-warning").append("\">")
+          .append(htmlEscape(value)).append("</span></div>\n");
     }
 
     static String statusCssClass(Status status) {

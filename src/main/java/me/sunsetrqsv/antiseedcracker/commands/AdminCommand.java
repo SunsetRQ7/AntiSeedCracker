@@ -1,6 +1,7 @@
 package me.sunsetrqsv.antiseedcracker.commands;
 
 import me.sunsetrqsv.antiseedcracker.AntiSeedCrackerPlugin;
+import me.sunsetrqsv.antiseedcracker.audit.BedrockDatapackGenerator;
 import me.sunsetrqsv.antiseedcracker.audit.WorldConfigAuditor;
 import me.sunsetrqsv.antiseedcracker.database.DatabaseManager;
 import me.sunsetrqsv.antiseedcracker.listeners.StructureReconMonitor;
@@ -10,14 +11,20 @@ import me.sunsetrqsv.antiseedcracker.report.DiagnosticReportGenerator;
 import me.sunsetrqsv.antiseedcracker.report.DiagnosticReportGenerator.GeneratedBundle;
 import me.sunsetrqsv.antiseedcracker.report.DiagnosticReportGenerator.ReportSnapshot;
 import me.sunsetrqsv.antiseedcracker.scheduler.FoliaSchedulerUtil;
+import me.sunsetrqsv.antiseedcracker.ui.ChatTheme;
 import me.sunsetrqsv.antiseedcracker.util.PlatformUtil;
 import me.sunsetrqsv.antiseedcracker.util.UpdateChecker;
 import me.sunsetrqsv.antiseedcracker.verify.ProtectionVerifier;
 import me.sunsetrqsv.antiseedcracker.verify.ProtectionVerifier.CheckResult;
 import me.sunsetrqsv.antiseedcracker.verify.ProtectionVerifier.VerificationReport;
 import net.kyori.adventure.text.Component;
+import net.kyori.adventure.text.event.ClickEvent;
+import net.kyori.adventure.text.event.HoverEvent;
 import net.kyori.adventure.text.format.NamedTextColor;
+import net.kyori.adventure.text.format.TextColor;
+import net.kyori.adventure.text.format.TextDecoration;
 import org.bukkit.Bukkit;
+import org.bukkit.World;
 import org.bukkit.command.Command;
 import org.bukkit.command.CommandExecutor;
 import org.bukkit.command.CommandSender;
@@ -47,19 +54,18 @@ public final class AdminCommand implements CommandExecutor, TabCompleter {
     private static final String PERM_REPORT  = "antiseedcracker.admin.report";
     private static final String PERM_INSPECT = "antiseedcracker.admin.inspect";
 
+    private static final String MODRINTH_URL = "https://modrinth.com/project/gQUW81Bf";
+    private static final String GITHUB_URL   = "https://github.com/SunsetRQ7/AntiSeedCracker";
+
     private static final long VERIFY_COOLDOWN_MS = 2_000L;
 
     private static final DateTimeFormatter TIME_FMT =
             DateTimeFormatter.ofPattern("MM-dd HH:mm:ss").withZone(ZoneOffset.UTC);
 
-    private static final Component PREFIX =
-            Component.text("[", NamedTextColor.DARK_GRAY)
-                    .append(Component.text("ASC", NamedTextColor.AQUA))
-                    .append(Component.text("] ", NamedTextColor.DARK_GRAY));
-
     private static final List<String> STATUS_SUBCOMMANDS =
             List.of("audit", "generate-salts", "status", "stats", "logs", "info", "help");
-    private static final List<String> MANAGE_SUBCOMMANDS = List.of("reload", "toggle");
+    private static final List<String> MANAGE_SUBCOMMANDS =
+            List.of("reload", "toggle", "generate-bedrock-datapack");
 
     public record ToggleSpec(String configPath, boolean defaultValue) {}
 
@@ -73,6 +79,16 @@ public final class AdminCommand implements CommandExecutor, TabCompleter {
         m.put("rotateonrespawn", new ToggleSpec("seed_obfuscation.rotate_on_respawn", false));
         m.put("globalsounds",    new ToggleSpec("coordinate_protection.spoof_global_sounds", true));
         m.put("thunder",         new ToggleSpec("coordinate_protection.spoof_distant_thunder", true));
+        m.put("antiesp",         new ToggleSpec("anti_esp.enabled", true));
+        m.put("antiespequip",    new ToggleSpec("anti_esp.obfuscate_equipment", true));
+        m.put("antiespitems",    new ToggleSpec("anti_esp.scrub_dropped_items", true));
+        m.put("antiesploot",     new ToggleSpec("anti_esp.strip_block_entity_loot_seed", true));
+        m.put("antiespattrs",    new ToggleSpec("anti_esp.mask_other_player_attributes", true));
+        m.put("antiesphealth",   new ToggleSpec("anti_esp.mask_other_player_health", true));
+        m.put("antiespeffects",  new ToggleSpec("anti_esp.scrub_potion_effects", true));
+        m.put("antiespmeta",     new ToggleSpec("anti_esp.scrub_absorption_and_air", true));
+        m.put("antiespcount",    new ToggleSpec("anti_esp.sanitize_equipment_count", true));
+        m.put("antiespelytra",   new ToggleSpec("anti_esp.preserve_elytra_damage", true));
         m.put("enchantrng",      new ToggleSpec("enchantment_rng.enabled", true));
         m.put("enchantpacket",   new ToggleSpec("enchantment_rng.mask_window_property", true));
         m.put("lootrng",         new ToggleSpec("loot_rng.enabled", true));
@@ -118,9 +134,9 @@ public final class AdminCommand implements CommandExecutor, TabCompleter {
     public boolean onCommand(CommandSender sender, Command command, String label, String[] args) {
         if (!hasAnyAccess(sender)) {
             if (plugin.getPluginConfig().isStealthMode()) {
-                sender.sendMessage(Component.translatable("command.unknown.command", NamedTextColor.RED));
+                ChatTheme.send(sender, Component.translatable("command.unknown.command", NamedTextColor.RED));
             } else {
-                sender.sendMessage(msg(Component.text("You do not have permission to use this command.", NamedTextColor.RED)));
+                ChatTheme.send(sender, ChatTheme.errorWithHint("You do not have permission to use this command.", null));
             }
             return true;
         }
@@ -130,19 +146,20 @@ public final class AdminCommand implements CommandExecutor, TabCompleter {
         }
         String sub = args[0].toLowerCase(Locale.ROOT);
         switch (sub) {
-            case "verify"         -> runIfPermitted(sender, PERM_VERIFY, () -> handleVerify(sender));
-            case "report"         -> runIfPermitted(sender, PERM_REPORT, () -> handleReport(sender));
-            case "inspect"        -> runIfPermitted(sender, PERM_INSPECT, () -> handleInspect(sender, args));
-            case "audit"          -> runIfPermitted(sender, PERM_STATUS, () -> handleAudit(sender));
-            case "generate-salts" -> runIfPermitted(sender, PERM_STATUS, () -> handleGenerateSalts(sender, args));
-            case "reload"         -> runIfPermitted(sender, PERM_MANAGE, () -> handleReload(sender));
-            case "toggle"         -> runIfPermitted(sender, PERM_MANAGE, () -> handleToggle(sender, args));
-            case "status"         -> runIfPermitted(sender, PERM_STATUS, () -> handleStatus(sender));
-            case "stats"          -> runIfPermitted(sender, PERM_STATUS, () -> handleStats(sender));
-            case "logs"           -> runIfPermitted(sender, PERM_STATUS, () -> handleLogs(sender, args));
-            case "info"           -> runIfPermitted(sender, PERM_STATUS, () -> handleInfo(sender));
-            case "help"           -> handleHelp(sender);
-            default               -> handleHelp(sender);
+            case "verify"                    -> runIfPermitted(sender, PERM_VERIFY, () -> handleVerify(sender));
+            case "report"                    -> runIfPermitted(sender, PERM_REPORT, () -> handleReport(sender));
+            case "inspect"                   -> runIfPermitted(sender, PERM_INSPECT, () -> handleInspect(sender, args));
+            case "audit"                     -> runIfPermitted(sender, PERM_STATUS, () -> handleAudit(sender));
+            case "generate-salts"            -> runIfPermitted(sender, PERM_STATUS, () -> handleGenerateSalts(sender, args));
+            case "generate-bedrock-datapack" -> runIfPermitted(sender, PERM_MANAGE, () -> handleGenerateBedrockDatapack(sender, args));
+            case "reload"                    -> runIfPermitted(sender, PERM_MANAGE, () -> handleReload(sender));
+            case "toggle"                    -> runIfPermitted(sender, PERM_MANAGE, () -> handleToggle(sender, args));
+            case "status"                    -> runIfPermitted(sender, PERM_STATUS, () -> handleStatus(sender));
+            case "stats"                     -> runIfPermitted(sender, PERM_STATUS, () -> handleStats(sender));
+            case "logs"                      -> runIfPermitted(sender, PERM_STATUS, () -> handleLogs(sender, args));
+            case "info"                      -> runIfPermitted(sender, PERM_STATUS, () -> handleInfo(sender));
+            case "help"                      -> handleHelp(sender);
+            default                          -> ChatTheme.send(sender, ChatTheme.errorWithHint("Unknown subcommand '" + sub + "'.", "/asc help"));
         }
         return true;
     }
@@ -150,9 +167,9 @@ public final class AdminCommand implements CommandExecutor, TabCompleter {
     private void runIfPermitted(CommandSender sender, String permission, Runnable action) {
         if (!sender.hasPermission(permission)) {
             if (sender instanceof Player && plugin.getPluginConfig().isStealthMode()) {
-                sender.sendMessage(Component.translatable("command.unknown.command", NamedTextColor.RED));
+                ChatTheme.send(sender, Component.translatable("command.unknown.command", NamedTextColor.RED));
             } else {
-                sender.sendMessage(msg(Component.text("No permission.", NamedTextColor.RED)));
+                ChatTheme.send(sender, ChatTheme.errorWithHint("Missing permission: " + permission, "/asc help"));
             }
             return;
         }
@@ -190,6 +207,13 @@ public final class AdminCommand implements CommandExecutor, TabCompleter {
             String partial = args[1].toLowerCase(Locale.ROOT);
             return List.of("paper", "spigot").stream().filter(s -> s.startsWith(partial)).toList();
         }
+        if (args.length == 2 && args[0].equalsIgnoreCase("generate-bedrock-datapack") && sender.hasPermission(PERM_MANAGE)) {
+            String partial = args[1].toLowerCase(Locale.ROOT);
+            return Bukkit.getWorlds().stream()
+                    .map(World::getName)
+                    .filter(n -> n.toLowerCase(Locale.ROOT).startsWith(partial))
+                    .toList();
+        }
         if (args.length == 2 && args[0].equalsIgnoreCase("logs") && sender.hasPermission(PERM_STATUS)) {
             return List.of("10", "20", "50");
         }
@@ -201,7 +225,7 @@ public final class AdminCommand implements CommandExecutor, TabCompleter {
             long now = System.currentTimeMillis();
             Long prev = lastVerifyMs.get(player.getUniqueId());
             if (prev != null && (now - prev) < VERIFY_COOLDOWN_MS) {
-                sender.sendMessage(msg(Component.text("Please wait a moment before running /asc verify again.", NamedTextColor.YELLOW)));
+                ChatTheme.send(sender, ChatTheme.warnLine("Please wait 2s before running /asc verify again."));
                 return;
             }
             lastVerifyMs.put(player.getUniqueId(), now);
@@ -210,36 +234,48 @@ public final class AdminCommand implements CommandExecutor, TabCompleter {
             }
         }
 
-        VerificationReport report = plugin.getApi() != null ? plugin.getApi().verifyProtections() : ProtectionVerifier.verifyLive(plugin);
+        VerificationReport report = plugin.getApi() != null
+                ? plugin.getApi().verifyProtections()
+                : ProtectionVerifier.verifyLive(plugin);
         double totalMs = report.totalDurationMicros() / 1000.0;
+        boolean isPlayer = ChatTheme.isPlayer(sender);
 
-        sender.sendMessage(Component.empty());
-        sender.sendMessage(msg(Component.text(String.format(Locale.ROOT,
-                "━━ Protection Verification (%d/%d active PASS · %d WARN · %d FAIL · %d OPT-IN · %.2fms) ━━",
-                report.activePassed(), report.activeTotal(),
-                report.warnings(), report.failures(), report.optIns(), totalMs), NamedTextColor.GOLD)));
+        ChatTheme.send(sender, Component.empty());
+        ChatTheme.send(sender, ChatTheme.header(sender, "Verify",
+                String.format(Locale.ROOT, "%d/%d PASS · %.2fms", report.activePassed(), report.activeTotal(), totalMs)));
 
         for (CheckResult c : report.checks()) {
-            NamedTextColor badgeColor = switch (c.status()) {
-                case PASS -> NamedTextColor.GREEN;
-                case PASS_NATIVE -> NamedTextColor.AQUA;
-                case WARNING -> NamedTextColor.YELLOW;
-                case FAIL -> NamedTextColor.RED;
-                case OPT_IN, UNVERIFIED -> NamedTextColor.GRAY;
-            };
-            String badge = switch (c.status()) {
-                case PASS -> "[PASS]";
-                case PASS_NATIVE -> "[NATIVE]";
-                case WARNING -> "[WARN]";
-                case FAIL -> "[FAIL]";
-                case OPT_IN -> "[OPT-IN]";
-                case UNVERIFIED -> "[UNVERIFIED]";
-            };
-            sender.sendMessage(Component.text("  " + badge + " ", badgeColor)
-                    .append(Component.text(c.label() + ": ", NamedTextColor.WHITE))
-                    .append(Component.text(c.summary(), NamedTextColor.GRAY)));
+            if (isPlayer) {
+                // Compact <=300px single-line player row with rich hover tooltip.
+                Component hover = Component.empty()
+                        .append(Component.text(c.label(), ChatTheme.BRAND, TextDecoration.BOLD))
+                        .append(Component.newline())
+                        .append(Component.text("Evidence: ", ChatTheme.MUTED))
+                        .append(Component.text(c.evidenceSource().name() + " (" + c.durationMicros() + "µs)", ChatTheme.TEXT))
+                        .append(Component.newline())
+                        .append(Component.text(c.summary(), ChatTheme.TEXT));
+                ChatTheme.send(sender, Component.text("  ")
+                        .append(ChatTheme.statusBadge(c.status()))
+                        .append(Component.text(" " + c.label() + " ", ChatTheme.TEXT))
+                        .append(Component.text(c.durationMicros() + "µs", ChatTheme.MUTED))
+                        .hoverEvent(HoverEvent.showText(hover)));
+            } else {
+                ChatTheme.send(sender, Component.text("  ")
+                        .append(ChatTheme.statusBadge(c.status()))
+                        .append(Component.text(" " + c.label() + " (" + c.durationMicros() + "µs): ", ChatTheme.TEXT))
+                        .append(Component.text(c.summary(), ChatTheme.MUTED)));
+            }
         }
-        sender.sendMessage(Component.empty());
+
+        if (isPlayer) {
+            ChatTheme.send(sender, Component.text("  Hover any row for details  ", ChatTheme.MUTED)
+                    .append(ChatTheme.runButton("Export Report", "/asc report",
+                            "Generate sanitized HTML + JSON bundle", ChatTheme.BRAND))
+                    .append(Component.text(" ", ChatTheme.MUTED))
+                    .append(ChatTheme.runButton("Audit", "/asc audit",
+                            "Audit Paper & worldgen configs", ChatTheme.NATIVE)));
+        }
+        ChatTheme.send(sender, Component.empty());
     }
 
     private void handleReport(CommandSender sender) {
@@ -249,13 +285,11 @@ public final class AdminCommand implements CommandExecutor, TabCompleter {
 
         long waitSec = gen.checkCooldownRemainingSeconds(senderId, isConsole);
         if (waitSec > 0L) {
-            sender.sendMessage(msg(Component.text(
-                    "Report cooldown active (" + waitSec + "s remaining).", NamedTextColor.YELLOW)));
+            ChatTheme.send(sender, ChatTheme.warnLine("Report cooldown active (" + waitSec + "s remaining)."));
             return;
         }
         if (!gen.tryAcquireSlot(senderId, isConsole)) {
-            sender.sendMessage(msg(Component.text(
-                    "A diagnostic report is already being generated.", NamedTextColor.YELLOW)));
+            ChatTheme.send(sender, ChatTheme.warnLine("A diagnostic report is already being generated."));
             return;
         }
 
@@ -265,27 +299,28 @@ public final class AdminCommand implements CommandExecutor, TabCompleter {
             DatabaseManager db = plugin.getDatabaseManager();
             Path reportsDir = plugin.getDataFolder().toPath().resolve("reports");
 
-            sender.sendMessage(msg(Component.text("Generating sanitized HTML + JSON report...", NamedTextColor.YELLOW)));
+            ChatTheme.send(sender, ChatTheme.infoLine("Generating sanitized HTML + JSON report..."));
             FoliaSchedulerUtil.runAsync(plugin, () -> {
                 try {
                     ReportSnapshot enriched = DiagnosticReportGenerator.enrichWithDatabaseStats(baseSnapshot, db);
                     GeneratedBundle bundle = DiagnosticReportGenerator.writeBundle(reportsDir, enriched);
                     Runnable reply = () -> {
-                        sender.sendMessage(msg(Component.text("Sanitized GitHub report generated (ID: "
-                                + bundle.reportId() + "):", NamedTextColor.GREEN)));
-                        sender.sendMessage(Component.text("  JSON: ", NamedTextColor.GRAY)
-                                .append(Component.text(bundle.relativeJsonPath() + " (" + bundle.jsonBytes() + " B)", NamedTextColor.WHITE)));
-                        sender.sendMessage(Component.text("  HTML: ", NamedTextColor.GRAY)
-                                .append(Component.text(bundle.relativeHtmlPath() + " (" + bundle.htmlBytes() + " B)", NamedTextColor.WHITE)));
-                        sender.sendMessage(msg(Component.text(
-                                "Seeds, secret.key, IPs, paths, player PII, and raw logs are excluded. Review before posting publicly.",
-                                NamedTextColor.GRAY)));
+                        ChatTheme.send(sender, ChatTheme.successLine("Diagnostic report ready (ID: " + bundle.reportId() + ")"));
+                        ChatTheme.send(sender, Component.text("  JSON ", ChatTheme.MUTED)
+                                .append(Component.text(bundle.relativeJsonPath() + " (" + bundle.jsonBytes() + " B) ", ChatTheme.TEXT))
+                                .append(ChatTheme.copyButton("Copy", bundle.relativeJsonPath(),
+                                        "Copy relative JSON path", ChatTheme.BRAND)));
+                        ChatTheme.send(sender, Component.text("  HTML ", ChatTheme.MUTED)
+                                .append(Component.text(bundle.relativeHtmlPath() + " (" + bundle.htmlBytes() + " B) ", ChatTheme.TEXT))
+                                .append(ChatTheme.copyButton("Copy", bundle.relativeHtmlPath(),
+                                        "Copy relative HTML path", ChatTheme.BRAND)));
+                        ChatTheme.send(sender, Component.text("  Seeds, secret.key, IPs, paths & PII strictly excluded.", ChatTheme.MUTED));
                     };
                     deliverToSender(sender, reply);
                 } catch (Exception e) {
                     plugin.getLogger().warning("Report generation failed: " + e.getMessage());
-                    deliverToSender(sender, () -> sender.sendMessage(msg(Component.text(
-                            "Report generation failed. Check server console for details.", NamedTextColor.RED))));
+                    deliverToSender(sender, () -> ChatTheme.send(sender, 
+                            ChatTheme.errorWithHint("Report generation failed. Check server console.", "/asc verify")));
                 } finally {
                     gen.releaseSlot();
                 }
@@ -293,19 +328,54 @@ public final class AdminCommand implements CommandExecutor, TabCompleter {
         } catch (Throwable t) {
             gen.releaseSlot();
             plugin.getLogger().warning("Could not start report generation: " + t.getMessage());
-            sender.sendMessage(msg(Component.text(
-                    "Report generation failed to start. Check server console for details.", NamedTextColor.RED)));
+            ChatTheme.send(sender, ChatTheme.errorWithHint("Report generation failed to start.", "/asc verify"));
         }
+    }
+
+    private void handleGenerateBedrockDatapack(CommandSender sender, String[] args) {
+        String worldName;
+        if (args.length >= 2) {
+            worldName = args[1];
+        } else if (!Bukkit.getWorlds().isEmpty()) {
+            worldName = Bukkit.getWorlds().get(0).getName();
+        } else {
+            worldName = "world";
+        }
+        World world = Bukkit.getWorld(worldName);
+        Path worldDir = (world != null)
+                ? world.getWorldFolder().toPath()
+                : plugin.resolveServerRoot().toPath().resolve(worldName);
+
+        ChatTheme.send(sender, ChatTheme.infoLine("Generating cryptographic bedrock datapack for '" + worldName + "'..."));
+        FoliaSchedulerUtil.runAsync(plugin, () -> {
+            try {
+                BedrockDatapackGenerator.GenerationResult res = BedrockDatapackGenerator.generateForWorld(worldDir);
+                String relPath = worldName + "/datapacks/" + BedrockDatapackGenerator.DEFAULT_FILENAME;
+                deliverToSender(sender, () -> {
+                    ChatTheme.send(sender, ChatTheme.successLine("Bedrock hardening datapack generated."));
+                    ChatTheme.send(sender, Component.text("  File: ", ChatTheme.MUTED)
+                            .append(Component.text(relPath + " ", ChatTheme.TEXT))
+                            .append(ChatTheme.copyButton("Copy", relPath, "Copy datapack path", ChatTheme.BRAND)));
+                    ChatTheme.send(sender, Component.text("  Overworld salt: ", ChatTheme.MUTED)
+                            .append(Component.text(res.overworldRandomName(), ChatTheme.BRAND)));
+                    ChatTheme.send(sender, ChatTheme.warnLine("Restart the server to activate on newly generated chunks."));
+                });
+            } catch (Exception e) {
+                plugin.getLogger().warning("Bedrock datapack generation failed: " + e.getMessage());
+                deliverToSender(sender, () -> ChatTheme.send(sender, 
+                        ChatTheme.errorWithHint("Failed to generate bedrock datapack: " + e.getMessage(), "/asc audit")));
+            }
+        });
     }
 
     private void handleInspect(CommandSender sender, String[] args) {
         if (args.length < 2) {
-            sender.sendMessage(msg(Component.text("Usage: /asc inspect <PlayerName>", NamedTextColor.YELLOW)));
+            ChatTheme.send(sender, ChatTheme.errorWithHint("Usage: /asc inspect <PlayerName>", "/asc inspect "));
             return;
         }
         StructureReconMonitor monitor = plugin.getStructureReconMonitor();
         if (monitor == null) {
-            sender.sendMessage(msg(Component.text("Structure Recon Monitor is disabled.", NamedTextColor.RED)));
+            ChatTheme.send(sender, ChatTheme.errorWithHint("Structure Recon Monitor is disabled.", "/asc toggle recon true"));
             return;
         }
 
@@ -315,46 +385,51 @@ public final class AdminCommand implements CommandExecutor, TabCompleter {
         PlayerInspectSnapshot snap = monitor.inspectPlayer(targetUuid, targetName);
 
         if (snap == null) {
-            sender.sendMessage(msg(Component.text(
-                    "No Recon 2.0 telemetry recorded for '" + targetName + "' in the active window (normal behavior).",
-                    NamedTextColor.GRAY)));
+            ChatTheme.send(sender, ChatTheme.infoLine(
+                    "No Recon telemetry recorded for '" + targetName + "' in the active window."));
             return;
         }
 
         ReconEvaluation ev = snap.evaluation();
-        NamedTextColor tierColor = switch (ev.tier()) {
-            case NORMAL -> NamedTextColor.GREEN;
-            case ELEVATED -> NamedTextColor.YELLOW;
-            case SUSPICIOUS -> NamedTextColor.RED;
+        TextColor tierColor = switch (ev.tier()) {
+            case NORMAL     -> ChatTheme.PASS;
+            case ELEVATED   -> ChatTheme.WARN;
+            case SUSPICIOUS -> ChatTheme.FAIL;
         };
 
-        sender.sendMessage(Component.empty());
-        sender.sendMessage(msg(Component.text("━━ Recon Intelligence 2.0: " + snap.playerName()
-                + (snap.online() ? " (online)" : " (offline)") + " ━━", NamedTextColor.GOLD)));
-        sender.sendMessage(Component.text("  Assessment: ", NamedTextColor.GRAY)
-                .append(Component.text(ev.tier().name(), tierColor))
+        var qp = snap.quantumProfile();
+        TextColor confColor = switch (qp.confidenceBand()) {
+            case LOW      -> ChatTheme.PASS;
+            case MEDIUM   -> ChatTheme.NATIVE;
+            case HIGH     -> ChatTheme.WARN;
+            case CRITICAL -> ChatTheme.FAIL;
+        };
+
+        ChatTheme.send(sender, Component.empty());
+        ChatTheme.send(sender, ChatTheme.header(sender, "Recon", snap.playerName() + (snap.online() ? " (online)" : " (offline)")));
+        ChatTheme.send(sender, Component.text("  Verdict    ", ChatTheme.MUTED)
+                .append(Component.text("[" + qp.confidenceBand().name() + "] ", confColor, TextDecoration.BOLD))
+                .append(Component.text(ev.tier().name(), tierColor, TextDecoration.BOLD))
                 .append(Component.text(String.format(Locale.ROOT,
-                        " (Score %.1f/100 | Alerts: %d | Alert-Only)", ev.score(), snap.totalAlerts()), NamedTextColor.WHITE)));
-        sender.sendMessage(Component.text("  Info Gain : ", NamedTextColor.GRAY)
+                        " · %.1f/100 · Alerts: %d", ev.score(), snap.totalAlerts()), ChatTheme.TEXT)));
+        ChatTheme.send(sender, Component.text("  Summary    ", ChatTheme.MUTED)
+                .append(Component.text(qp.narrative(), ChatTheme.TEXT)));
+        ChatTheme.send(sender, Component.text("  Next Step  ", ChatTheme.MUTED)
+                .append(Component.text(qp.recommendedAction(), ChatTheme.BRAND)));
+        String alphaStr = Double.isNaN(qp.taMsdAlpha()) ? "n/a" : String.format(Locale.ROOT, "%.2f", qp.taMsdAlpha());
+        ChatTheme.send(sender, Component.text("  Physics    ", ChatTheme.MUTED)
                 .append(Component.text(String.format(Locale.ROOT,
-                        "%.1f/40 (B_lift=%.0f/40, B_reg=%.0f/32, Shannon=%.1f bits)",
-                        ev.infoGainComponent(), ev.liftableBits(), ev.regularBits(), ev.shannonBits()), NamedTextColor.WHITE)));
-        sender.sendMessage(Component.text("  Diversity : ", NamedTextColor.GRAY)
+                        "η₂=%.2f · QJSD=%.2f · σ=%.2f · α=%s · c₁=%.2f · interacts=%d%s",
+                        qp.renyiH2Normalized(), qp.qjsdTopology(), qp.schnakenbergSigmaStep(),
+                        alphaStr, qp.vacfLag1(), qp.structureInteractions(),
+                        qp.touchAndGoSignature() ? " [TOUCH-AND-GO]" : ""), ChatTheme.TEXT)));
+        ChatTheme.send(sender, Component.text("  Entropy    ", ChatTheme.MUTED)
                 .append(Component.text(String.format(Locale.ROOT,
-                        "%.1f/25 (D=%d types: %s)",
-                        ev.diversityComponent(), ev.distinctTypes(),
-                        ev.canonicalTypes().isEmpty() ? "none" : String.join(", ", ev.canonicalTypes())), NamedTextColor.WHITE)));
-        sender.sendMessage(Component.text("  Kinematics: ", NamedTextColor.GRAY)
-                .append(Component.text(String.format(Locale.ROOT,
-                        "%.1f/20 (S=%.2f straightness, H=%.2f heading-entropy, K=%.2f)",
-                        ev.kinematicsComponent(), ev.straightness(), ev.headingEntropyNormalized(), ev.kinematicsFactor()),
-                        NamedTextColor.WHITE)));
-        sender.sendMessage(Component.text("  Rate/Grace: ", NamedTextColor.GRAY)
-                .append(Component.text(String.format(Locale.ROOT,
-                        "%.1f/15 (%.2f struct/min | %d nav discounts | %d tp graces)",
-                        ev.temporalComponent(), ev.ratePerMin(), ev.navDiscounts(), ev.teleportGraces()),
-                        NamedTextColor.WHITE)));
-        sender.sendMessage(Component.empty());
+                        "B_lift=%.0f/40 · B_reg=%.0f/32 · D=%d (%s) · %.2f/min",
+                        ev.liftableBits(), ev.regularBits(), ev.distinctTypes(),
+                        ev.canonicalTypes().isEmpty() ? "none" : String.join(", ", ev.canonicalTypes()),
+                        ev.ratePerMin()), ChatTheme.MUTED)));
+        ChatTheme.send(sender, Component.empty());
     }
 
     private void deliverToSender(CommandSender sender, Runnable task) {
@@ -380,39 +455,39 @@ public final class AdminCommand implements CommandExecutor, TabCompleter {
             usePaperFormat = !hasSpigot && hasPaper;
         }
 
-        sender.sendMessage(Component.empty());
-        if (usePaperFormat) {
-            sender.sendMessage(msg(Component.text(
-                    "━━ Generated Paper 26.4+ Structure Salts (config/paper-world-defaults.yml) ━━",
-                    NamedTextColor.GOLD)));
-            for (String line : WorldConfigAuditor.generateRandomPaper264Salts()) {
-                sender.sendMessage(Component.text(line, NamedTextColor.WHITE));
-            }
-            sender.sendMessage(msg(Component.text(
-                    "Tip: Use '/asc generate-salts spigot' for Paper 26.1-26.3 spigot.yml format.",
-                    NamedTextColor.GRAY)));
+        List<String> lines = usePaperFormat
+                ? WorldConfigAuditor.generateRandomPaper264Salts()
+                : WorldConfigAuditor.generateRandomSpigotSalts();
+        String yamlPayload = usePaperFormat
+                ? String.join("\n", lines)
+                : "world-settings:\n  default:\n" + String.join("\n", lines);
+
+        ChatTheme.send(sender, Component.empty());
+        ChatTheme.send(sender, ChatTheme.header(sender, "Salts", usePaperFormat ? "Paper 26.4+" : "spigot.yml"));
+        if (ChatTheme.isPlayer(sender)) {
+            ChatTheme.send(sender, Component.text("  " + lines.size() + " SecureRandom structure salts ready  ", ChatTheme.TEXT)
+                    .append(ChatTheme.copyButton("⧉ Copy YAML", yamlPayload,
+                            "Click to copy the full YAML block to your clipboard", ChatTheme.BRAND)));
+            ChatTheme.send(sender, Component.text("  Switch format: ", ChatTheme.MUTED)
+                    .append(ChatTheme.runButton("Paper", "/asc generate-salts paper", "Generate Paper 26.4+ YAML", ChatTheme.NATIVE))
+                    .append(Component.text(" ", ChatTheme.MUTED))
+                    .append(ChatTheme.runButton("Spigot", "/asc generate-salts spigot", "Generate legacy spigot.yml", ChatTheme.MUTED)));
         } else {
-            sender.sendMessage(msg(Component.text(
-                    "━━ Generated Legacy spigot.yml Structure Salts (apply BEFORE world creation) ━━",
-                    NamedTextColor.GOLD)));
-            sender.sendMessage(Component.text("world-settings:\n  default:", NamedTextColor.GRAY));
-            for (String line : WorldConfigAuditor.generateRandomSpigotSalts()) {
-                sender.sendMessage(Component.text(line, NamedTextColor.WHITE));
+            if (!usePaperFormat) {
+                ChatTheme.send(sender, Component.text("world-settings:\n  default:", ChatTheme.MUTED));
             }
-            sender.sendMessage(msg(Component.text(
-                    "Tip: Use '/asc generate-salts paper' for Paper 26.4+ paper-world-defaults.yml format.",
-                    NamedTextColor.GRAY)));
+            for (String line : lines) {
+                ChatTheme.send(sender, Component.text(line, ChatTheme.TEXT));
+            }
         }
-        sender.sendMessage(msg(Component.text(
-                "Never change these on an existing world or chunk borders will clip structures.",
-                NamedTextColor.YELLOW)));
-        sender.sendMessage(Component.empty());
+        ChatTheme.send(sender, ChatTheme.warnLine("Apply BEFORE world creation — never change salts on an existing world."));
+        ChatTheme.send(sender, Component.empty());
     }
 
     private void handleAudit(CommandSender sender) {
         var root = plugin.resolveServerRoot();
         if (sender instanceof Player player) {
-            sender.sendMessage(msg(Component.text("Running server config security audit...", NamedTextColor.YELLOW)));
+            ChatTheme.send(sender, ChatTheme.infoLine("Running worldgen & config security audit..."));
             FoliaSchedulerUtil.runAsync(plugin, () -> {
                 WorldConfigAuditor.AuditReport report = WorldConfigAuditor.auditServerRoot(root);
                 plugin.setLastAuditReport(report);
@@ -428,117 +503,80 @@ public final class AdminCommand implements CommandExecutor, TabCompleter {
     }
 
     private void sendAuditReport(CommandSender sender, WorldConfigAuditor.AuditReport report) {
-        String grade = report.grade();
-        NamedTextColor gradeColor = switch (grade) {
-            case "A+", "A" -> NamedTextColor.GREEN;
-            case "B"       -> NamedTextColor.YELLOW;
-            default        -> NamedTextColor.RED;
-        };
-
-        sender.sendMessage(Component.empty());
-        sender.sendMessage(msg(Component.text("━━ Worldgen Seed Security Audit ━━", NamedTextColor.GOLD)));
-        sender.sendMessage(msg(Component.text("Posture Grade: ", NamedTextColor.GRAY)
-                .append(Component.text(grade, gradeColor))));
+        ChatTheme.send(sender, Component.empty());
+        ChatTheme.send(sender, ChatTheme.header(sender, "Audit", "Grade " + report.grade()));
+        ChatTheme.send(sender, Component.text("  Posture Grade ", ChatTheme.MUTED)
+                .append(ChatTheme.gradeBadge(report.grade())));
+        boolean hasCritical = !report.paperStructureSeedsRandom() && !report.exposedSpigotSalts().isEmpty()
+                || report.paperDualRandomBugRisk()
+                || report.paperSanitizerBypassRisk()
+                || !report.paperAntiXrayEnabled();
+        ChatTheme.send(sender, Component.text(hasCritical
+                ? "  Priority: ACTION REQUIRED (fixes real worldgen leaks)"
+                : "  Priority: HEALTHY (only optional hardening remains)",
+                hasCritical ? ChatTheme.WARN : ChatTheme.PASS));
+        if (report.paperItemObfuscationEnabled() && plugin.getPluginConfig().isAntiEspEnabled()
+                && plugin.getPluginConfig().isAntiEspObfuscateEquipment()) {
+            ChatTheme.send(sender, ChatTheme.warnLine(
+                    "Overlap: Paper enable-item-obfuscation and ASC anti_esp.obfuscate_equipment are both ON."));
+        }
 
         if (report.paperStructureSeedsRandom()) {
-            sender.sendMessage(statusLine("Paper 26.4+ structure-seeds hardened", true));
+            ChatTheme.send(sender, statusLine("Paper structure-seeds (21/21)", true));
         } else if (report.spigotFound()) {
-            sender.sendMessage(msg(Component.text("spigot.yml structure salts randomized: ", NamedTextColor.GRAY)
+            ChatTheme.send(sender, Component.text("  spigot.yml salts ", ChatTheme.MUTED)
                     .append(Component.text(report.randomizedSpigotSalts() + "/" + report.totalSpigotSalts(),
-                            report.exposedSpigotSalts().isEmpty() ? NamedTextColor.GREEN : NamedTextColor.YELLOW))));
-            if (!report.exposedSpigotSalts().isEmpty()) {
-                int show = Math.min(8, report.exposedSpigotSalts().size());
-                String preview = String.join(", ", report.exposedSpigotSalts().subList(0, show));
-                if (report.exposedSpigotSalts().size() > show) {
-                    preview += " (+" + (report.exposedSpigotSalts().size() - show) + " more)";
-                }
-                sender.sendMessage(msg(Component.text("Exposed vanilla salts: ", NamedTextColor.RED)
-                        .append(Component.text(preview, NamedTextColor.WHITE))));
-            }
-        } else {
-            sender.sendMessage(msg(Component.text("spigot.yml not found in server root.", NamedTextColor.GRAY)));
+                            report.exposedSpigotSalts().isEmpty() ? ChatTheme.PASS : ChatTheme.WARN)));
         }
 
         if (report.paperDefaultsFound()) {
-            sender.sendMessage(statusLine("Paper feature-seeds.generate-random-seeds-for-all",
-                    report.paperFeatureSeedsRandom()));
+            ChatTheme.send(sender, statusLine("Paper feature-seeds random", report.paperFeatureSeedsRandom()));
             if (report.featureSeedsVerifiedInWorld()) {
-                sender.sendMessage(Component.text("  ")
-                        .append(Component.text("Per-dimension feature-seeds.features", NamedTextColor.GRAY))
-                        .append(Component.text(": ", NamedTextColor.DARK_GRAY))
-                        .append(Component.text(report.featureSeedsInWorldCount() + " generated", NamedTextColor.GREEN)));
+                ChatTheme.send(sender, Component.text("  Per-dimension features ", ChatTheme.MUTED)
+                        .append(Component.text(report.featureSeedsInWorldCount() + " generated", ChatTheme.PASS)));
             }
-            sender.sendMessage(Component.text("  ")
-                    .append(Component.text("Paper anticheat.anti-xray", NamedTextColor.GRAY))
-                    .append(Component.text(": ", NamedTextColor.DARK_GRAY))
+            ChatTheme.send(sender, Component.text("  Paper anti-xray ", ChatTheme.MUTED)
                     .append(report.paperAntiXrayEnabled()
-                            ? Component.text("enabled (engine-mode " + report.paperAntiXrayEngineMode() + ")",
-                                    NamedTextColor.GREEN)
-                            : Component.text("disabled", NamedTextColor.RED)));
-            if (!report.paperItemObfuscationEnabled()) {
-                sender.sendMessage(msg(Component.text(
-                        "TIP (ESP hardening): Enable anticheat.obfuscation.items.enable-item-obfuscation in "
-                                + "config/paper-global.yml to hide worn armor enchants/durability and Shulker contents from ESP mods.",
-                        NamedTextColor.GRAY)));
-            }
+                            ? Component.text("● ON (mode " + report.paperAntiXrayEngineMode() + ")", ChatTheme.PASS)
+                            : Component.text("○ OFF", ChatTheme.FAIL)));
             if (report.paperSanitizerBypassRisk()) {
-                sender.sendMessage(msg(Component.text(
-                        "WARNING (ESP/Exploit): config/paper-global.yml unsupported-settings."
-                                + "oversized-item-component-sanitizer.dont-sanitize is non-empty.",
-                        NamedTextColor.RED)));
+                ChatTheme.send(sender, ChatTheme.errorWithHint("paper-global.yml dont-sanitize is non-empty.", null));
             }
             if (report.paperLodestoneUnobfuscated()) {
-                sender.sendMessage(msg(Component.text(
-                        "NOTE (Compass coord leak): minecraft:lodestone_tracker is excluded from item obfuscation in paper-global.yml.",
-                        NamedTextColor.YELLOW)));
+                ChatTheme.send(sender, ChatTheme.warnLine("lodestone_tracker excluded from Paper item obfuscation."));
             }
-        } else {
-            sender.sendMessage(msg(Component.text(
-                    "config/paper-world-defaults.yml not found.", NamedTextColor.GRAY)));
         }
 
         if (report.bedrockDatapackDetected()) {
-            sender.sendMessage(Component.text("  ")
-                    .append(Component.text("Bedrock material_rule / noise_settings datapack", NamedTextColor.GRAY))
-                    .append(Component.text(": ", NamedTextColor.DARK_GRAY))
-                    .append(Component.text("detected", NamedTextColor.GREEN)));
+            ChatTheme.send(sender, statusLine("Bedrock hardening datapack", true));
         } else {
-            sender.sendMessage(msg(Component.text(
-                    "NOTE (Bedrock cracking): No bedrock material_rule/noise_settings datapack detected. "
-                            + "On NEW worlds, a bedrock randomization datapack stops Nether_Bedrock_Cracker.",
-                    NamedTextColor.GRAY)));
+            Component line = Component.empty()
+                    .append(Component.text("  Bedrock datapack ", ChatTheme.MUTED))
+                    .append(Component.text("○ None ", ChatTheme.WARN));
+            if (ChatTheme.isPlayer(sender) && sender.hasPermission(PERM_MANAGE)) {
+                line = line.append(ChatTheme.runButton("Generate", "/asc generate-bedrock-datapack",
+                        "Generate per-server bedrock randomizer datapack", ChatTheme.BRAND));
+            }
+            ChatTheme.send(sender, line);
         }
 
         if (report.exposedPaperSlimeSeed()) {
-            sender.sendMessage(msg(Component.text(
-                    "WARNING: Paper entities.spawning.slime-chunk-seed is still vanilla default 987234911.",
-                    NamedTextColor.RED)));
+            ChatTheme.send(sender, ChatTheme.warnLine("Paper slime-chunk-seed is still vanilla default 987234911."));
         }
         if (report.weakStringLevelSeed()) {
-            sender.sendMessage(msg(Component.text(
-                    "WARNING: server.properties 'level-seed' is low-entropy (string hashCode or short numeric seed). "
-                            + "Leave it blank or use a full 64-bit signed long on new worlds.",
-                    NamedTextColor.RED)));
+            ChatTheme.send(sender, ChatTheme.warnLine("server.properties level-seed is low-entropy."));
         }
         if (report.paperDualRandomBugRisk()) {
-            sender.sendMessage(msg(Component.text(
-                    "WARNING (Paper 26.4 bug #14587): Both auto-randomizers are enabled and per-dimension "
-                            + "feature-seeds.features has 0 entries. Fix: run '/asc generate-salts paper' or "
-                            + "toggle structure-seeds off for one restart.",
-                    NamedTextColor.RED)));
-        } else if (report.paperFeatureSeedsRandom() && !report.structuresHardened()) {
-            sender.sendMessage(msg(Component.text(
-                    "NOTE (Paper #14236): feature-seeds does NOT randomize structure salts. "
-                            + "Run '/asc generate-salts' before creating a new world.",
-                    NamedTextColor.YELLOW)));
+            ChatTheme.send(sender, ChatTheme.errorWithHint(
+                    "Paper #14587 hit: 0 feature-seeds generated on disk.", "/asc generate-salts paper"));
         }
-        sender.sendMessage(Component.empty());
+        ChatTheme.send(sender, Component.empty());
     }
 
     private void handleLogs(CommandSender sender, String[] args) {
         DatabaseManager db = plugin.getDatabaseManager();
         if (db == null) {
-            sender.sendMessage(msg(Component.text("Audit log is disabled.", NamedTextColor.RED)));
+            ChatTheme.send(sender, ChatTheme.errorWithHint("Audit log is disabled.", "/asc toggle database true"));
             return;
         }
         int limit = 10;
@@ -546,7 +584,7 @@ public final class AdminCommand implements CommandExecutor, TabCompleter {
             try {
                 limit = Math.max(1, Math.min(50, Integer.parseInt(args[1])));
             } catch (NumberFormatException e) {
-                sender.sendMessage(msg(Component.text("Limit must be 1-50.", NamedTextColor.RED)));
+                ChatTheme.send(sender, ChatTheme.errorWithHint("Limit must be 1–50.", "/asc logs 10"));
                 return;
             }
         }
@@ -564,56 +602,53 @@ public final class AdminCommand implements CommandExecutor, TabCompleter {
     }
 
     private void sendLogs(CommandSender sender, List<DatabaseManager.AuditRecord> records) {
-        sender.sendMessage(Component.empty());
-        sender.sendMessage(msg(Component.text("━━ Recent Audit Events (" + records.size() + ") ━━", NamedTextColor.GOLD)));
+        ChatTheme.send(sender, Component.empty());
+        ChatTheme.send(sender, ChatTheme.header(sender, "Logs", records.size() + " recent"));
         if (records.isEmpty()) {
-            sender.sendMessage(msg(Component.text("No events recorded yet.", NamedTextColor.GRAY)));
+            ChatTheme.send(sender, ChatTheme.infoLine("No events recorded yet."));
         } else {
             for (DatabaseManager.AuditRecord r : records) {
-                String ts = r.timestampMs() > 0
-                        ? TIME_FMT.format(Instant.ofEpochMilli(r.timestampMs()))
-                        : "--";
-                sender.sendMessage(Component.text("  [" + ts + "] ", NamedTextColor.DARK_GRAY)
-                        .append(Component.text(r.eventType(), NamedTextColor.AQUA))
-                        .append(Component.text(" " + r.playerName() + ": ", NamedTextColor.WHITE))
-                        .append(Component.text(r.detail(), NamedTextColor.GRAY)));
+                String ts = r.timestampMs() > 0 ? TIME_FMT.format(Instant.ofEpochMilli(r.timestampMs())) : "--";
+                ChatTheme.send(sender, Component.text("  [" + ts + "] ", ChatTheme.MUTED)
+                        .append(Component.text(r.eventType(), ChatTheme.BRAND))
+                        .append(Component.text(" " + r.playerName() + ": ", ChatTheme.TEXT))
+                        .append(Component.text(r.detail(), ChatTheme.MUTED)));
             }
         }
-        sender.sendMessage(Component.empty());
+        ChatTheme.send(sender, Component.empty());
     }
 
     private void handleReload(CommandSender sender) {
         try {
             if (plugin.reload()) {
-                sender.sendMessage(msg(Component.text("Reloaded.", NamedTextColor.GREEN)));
+                ChatTheme.send(sender, ChatTheme.successLine("Configuration reloaded and listeners restarted."));
             } else {
-                sender.sendMessage(msg(Component.text(
-                        "Reload refused: config.yml has invalid YAML syntax. Keeping active configuration.",
-                        NamedTextColor.RED)));
+                ChatTheme.send(sender, ChatTheme.errorWithHint(
+                        "Reload refused: invalid YAML in config.yml. Keeping active config.", "/asc status"));
             }
         } catch (Exception e) {
-            sender.sendMessage(msg(Component.text("Reload failed: " + e.getMessage(), NamedTextColor.RED)));
+            ChatTheme.send(sender, ChatTheme.errorWithHint("Reload failed: " + e.getMessage(), "/asc status"));
             plugin.getLogger().severe("Reload exception: " + e.getMessage());
         }
     }
 
     private void handleToggle(CommandSender sender, String[] args) {
         if (args.length < 2) {
-            sender.sendMessage(msg(Component.text("Usage: /asc toggle <feature> [true|false]", NamedTextColor.YELLOW)));
-            sender.sendMessage(msg(Component.text("Features: " + String.join(", ", TOGGLE_SPECS.keySet()), NamedTextColor.GRAY)));
+            ChatTheme.send(sender, ChatTheme.errorWithHint("Usage: /asc toggle <feature> [true|false]", "/asc toggle "));
+            ChatTheme.send(sender, Component.text("  Features: " + String.join(", ", TOGGLE_SPECS.keySet()), ChatTheme.MUTED));
             return;
         }
         String feature = args[1].toLowerCase(Locale.ROOT);
         ToggleSpec spec = TOGGLE_SPECS.get(feature);
         if (spec == null) {
-            sender.sendMessage(msg(Component.text("Unknown feature '" + feature + "'.", NamedTextColor.RED)));
+            ChatTheme.send(sender, ChatTheme.errorWithHint("Unknown feature '" + feature + "'.", "/asc toggle "));
             return;
         }
 
         boolean newValue;
         if (args.length >= 3) {
             if (!args[2].equalsIgnoreCase("true") && !args[2].equalsIgnoreCase("false")) {
-                sender.sendMessage(msg(Component.text("Value must be 'true' or 'false'.", NamedTextColor.RED)));
+                ChatTheme.send(sender, ChatTheme.errorWithHint("Value must be 'true' or 'false'.", "/asc toggle " + feature + " true"));
                 return;
             }
             newValue = Boolean.parseBoolean(args[2]);
@@ -625,45 +660,56 @@ public final class AdminCommand implements CommandExecutor, TabCompleter {
         plugin.saveConfig();
         try {
             if (!plugin.reload()) {
-                sender.sendMessage(msg(Component.text(
-                        "config.yml was updated, but live reload was refused due to invalid YAML.",
-                        NamedTextColor.RED)));
+                ChatTheme.send(sender, ChatTheme.errorWithHint(
+                        "config.yml updated, but live reload refused due to invalid YAML.", "/asc reload"));
                 return;
             }
-            sender.sendMessage(msg(Component.text(feature + " -> ", NamedTextColor.AQUA)
-                    .append(Component.text(String.valueOf(newValue),
-                            newValue ? NamedTextColor.GREEN : NamedTextColor.RED))));
+            ChatTheme.send(sender, Component.empty()
+                    .append(ChatTheme.prefix())
+                    .append(Component.text(feature + " ", ChatTheme.TEXT))
+                    .append(ChatTheme.boolBadge(newValue)));
         } catch (Exception e) {
             plugin.getLogger().warning("Toggle reload failed: " + e.getMessage());
-            sender.sendMessage(msg(Component.text(
-                    "config.yml was updated, but live reload failed. Check server console.", NamedTextColor.RED)));
+            ChatTheme.send(sender, ChatTheme.errorWithHint("config.yml updated, but live reload failed.", "/asc reload"));
         }
     }
 
     private void handleStatus(CommandSender sender) {
         var cfg = plugin.getPluginConfig();
-        sender.sendMessage(Component.empty());
-        sender.sendMessage(msg(Component.text("━━ AntiSeedCracker v"
-                + plugin.getPluginMeta().getVersion() + " ━━", NamedTextColor.GOLD)));
-        sender.sendMessage(statusLine("Stealth Mode",                  cfg.isStealthMode()));
-        sender.sendMessage(statusLine("Login / Respawn Spoof",         cfg.isInterceptLogin() || cfg.isInterceptRespawn()));
-        sender.sendMessage(statusLine("Global Sound / Thunder Shield", cfg.isSpoofGlobalSounds() || cfg.isSpoofDistantThunder()));
-        sender.sendMessage(statusLine("Enchant RNG + Netty Mask",      cfg.isEnchantmentRngEnabled() && cfg.isMaskEnchantWindowProperty()));
-        sender.sendMessage(statusLine("Loot-Order RNG Shuffle",        cfg.isLootRngEnabled()));
-        sender.sendMessage(statusLine("Map Scrub (8-Channel)",         cfg.isTreasureMapProtectionEnabled()));
-        sender.sendMessage(statusLine("Structure Recon Monitor v2.0",  cfg.isStructureReconMonitorEnabled()));
-        sender.sendMessage(statusLine("Command Probing Monitor",       cfg.isCommandProbingMonitorEnabled()));
-        sender.sendMessage(statusLine("/locate Spoof",                 cfg.isSpoofLocateEnabled()));
-        sender.sendMessage(statusLine("End Spikes / End Cities",       cfg.isEndSpikesEnabled() || cfg.isEndCitiesEnabled()));
-        sender.sendMessage(statusLine("Eye of Ender / Slime",          cfg.isEyeOfEnderEnabled() || cfg.isSlimeChunkObfuscationEnabled()));
-        sender.sendMessage(statusLine("Audit Log (TSV)",               plugin.getDatabaseManager() != null));
-        sender.sendMessage(Component.empty());
+        long espCount = plugin.getAntiEspInterceptor() != null ? plugin.getAntiEspInterceptor().getScrubbedPacketCount() : 0L;
+        boolean coreProtected = cfg.isStealthMode() && cfg.isAntiEspEnabled()
+                && (cfg.isInterceptLogin() || cfg.isInterceptRespawn())
+                && cfg.isEnchantmentRngEnabled() && cfg.isLootRngEnabled();
+        String espDetail = (cfg.isAntiEspQuantizedHealth() ? " [Quantized+Effects" : " [Fixed+Effects")
+                + (espCount > 0 ? ", " + espCount + " scrubbed]" : "]");
+        ChatTheme.send(sender, Component.empty());
+        ChatTheme.send(sender, ChatTheme.header(sender, "Status", "v" + PlatformUtil.getPluginVersion(plugin)));
+        ChatTheme.send(sender, Component.text("  Posture ", ChatTheme.MUTED)
+                .append(coreProtected
+                        ? Component.text("● PROTECTED", ChatTheme.PASS, TextDecoration.BOLD)
+                        : Component.text("▲ PARTIAL", ChatTheme.WARN, TextDecoration.BOLD))
+                .append(Component.text(plugin.getSeedManager().isHkdfSha512Active()
+                        ? " · HKDF-SHA512 + SHA3-256" : " · SHA3-256", ChatTheme.MUTED)));
+        ChatTheme.send(sender, statusLine("Stealth Mode",                  cfg.isStealthMode()));
+        ChatTheme.send(sender, statusLine("Login / Respawn Spoof",         cfg.isInterceptLogin() || cfg.isInterceptRespawn()));
+        ChatTheme.send(sender, statusLine("Dedicated Anti-ESP v2.0",       cfg.isAntiEspEnabled(), espDetail));
+        ChatTheme.send(sender, statusLine("Global Sound / Thunder Shield", cfg.isSpoofGlobalSounds() || cfg.isSpoofDistantThunder()));
+        ChatTheme.send(sender, statusLine("Enchant RNG + Netty Mask",      cfg.isEnchantmentRngEnabled() && cfg.isMaskEnchantWindowProperty()));
+        ChatTheme.send(sender, statusLine("Loot-Order RNG Shuffle",        cfg.isLootRngEnabled()));
+        ChatTheme.send(sender, statusLine("Map Scrub (8-Channel)",         cfg.isTreasureMapProtectionEnabled()));
+        ChatTheme.send(sender, statusLine("Structure Recon Monitor v4.0 (Quantum)",  cfg.isStructureReconMonitorEnabled()));
+        ChatTheme.send(sender, statusLine("Command Probing Monitor",       cfg.isCommandProbingMonitorEnabled()));
+        ChatTheme.send(sender, statusLine("/locate Spoof",                 cfg.isSpoofLocateEnabled()));
+        ChatTheme.send(sender, statusLine("End Spikes / End Cities",       cfg.isEndSpikesEnabled() || cfg.isEndCitiesEnabled()));
+        ChatTheme.send(sender, statusLine("Eye of Ender / Slime",          cfg.isEyeOfEnderEnabled() || cfg.isSlimeChunkObfuscationEnabled()));
+        ChatTheme.send(sender, statusLine("Audit Log (TSV)",               plugin.getDatabaseManager() != null));
+        ChatTheme.send(sender, Component.empty());
     }
 
     private void handleStats(CommandSender sender) {
         DatabaseManager db = plugin.getDatabaseManager();
         if (db == null) {
-            sender.sendMessage(msg(Component.text("Audit log is disabled.", NamedTextColor.RED)));
+            ChatTheme.send(sender, ChatTheme.errorWithHint("Audit log is disabled.", "/asc toggle database true"));
             return;
         }
         if (sender instanceof Player player) {
@@ -679,76 +725,92 @@ public final class AdminCommand implements CommandExecutor, TabCompleter {
     }
 
     private void sendStats(CommandSender sender, Map<String, Long> stats) {
-        sender.sendMessage(Component.empty());
-        sender.sendMessage(msg(Component.text("━━ Protection Statistics ━━", NamedTextColor.GOLD)));
+        ChatTheme.send(sender, Component.empty());
+        ChatTheme.send(sender, ChatTheme.header(sender, "Stats", null));
         if (stats.isEmpty()) {
-            sender.sendMessage(msg(Component.text("No events recorded yet.", NamedTextColor.GRAY)));
+            ChatTheme.send(sender, ChatTheme.infoLine("No events recorded yet."));
         } else {
             for (Map.Entry<String, Long> e : stats.entrySet()) {
                 String label = e.getKey().replace('_', ' ').trim().toLowerCase(Locale.ROOT);
                 label = label.isEmpty() ? "Unknown" : Character.toUpperCase(label.charAt(0)) + label.substring(1);
-                sender.sendMessage(Component.text("  ", NamedTextColor.DARK_GRAY)
-                        .append(Component.text(label + ": ", NamedTextColor.GRAY))
-                        .append(Component.text(String.valueOf(e.getValue()), NamedTextColor.WHITE)));
+                ChatTheme.send(sender, Component.text("  " + label + " ", ChatTheme.MUTED)
+                        .append(Component.text(String.valueOf(e.getValue()), ChatTheme.BRAND, TextDecoration.BOLD)));
             }
         }
-        sender.sendMessage(Component.empty());
+        ChatTheme.send(sender, Component.empty());
     }
 
     private void handleInfo(CommandSender sender) {
         UpdateChecker uc = plugin.getUpdateChecker();
-        sender.sendMessage(Component.empty());
-        sender.sendMessage(msg(Component.text("━━ AntiSeedCracker Info ━━", NamedTextColor.GOLD)));
-        sender.sendMessage(msg(Component.text("Version:  " + plugin.getPluginMeta().getVersion() + " (Sunrise Edition)", NamedTextColor.WHITE)));
-        sender.sendMessage(msg(Component.text("Platform: " + PlatformUtil.name(), NamedTextColor.WHITE)));
+        ChatTheme.send(sender, Component.empty());
+        ChatTheme.send(sender, ChatTheme.header(sender, "Info", "v" + PlatformUtil.getPluginVersion(plugin)));
+        ChatTheme.send(sender, Component.text("  Version  ", ChatTheme.MUTED)
+                .append(Component.text("v" + PlatformUtil.getPluginVersion(plugin), ChatTheme.TEXT, TextDecoration.BOLD)));
+        ChatTheme.send(sender, Component.text("  Platform ", ChatTheme.MUTED)
+                .append(Component.text(PlatformUtil.name(), ChatTheme.TEXT)));
+        ChatTheme.send(sender, Component.text("  Links    ", ChatTheme.MUTED)
+                .append(ChatTheme.urlLink("Modrinth", MODRINTH_URL))
+                .append(Component.text(" · ", ChatTheme.DIVIDER))
+                .append(ChatTheme.urlLink("GitHub", GITHUB_URL)));
         if (uc != null && !uc.isUpToDate() && uc.getLatestVersion() != null) {
-            sender.sendMessage(msg(Component.text("Update:   v" + uc.getLatestVersion() + " available (" + uc.getProjectUrl() + ")", NamedTextColor.YELLOW)));
+            ChatTheme.send(sender, Component.text("  Update   ", ChatTheme.MUTED)
+                    .append(Component.text("v" + uc.getLatestVersion() + " available ", ChatTheme.WARN))
+                    .append(ChatTheme.urlLink("Download", uc.getProjectUrl())));
         }
-        sender.sendMessage(Component.empty());
+        ChatTheme.send(sender, Component.empty());
     }
 
     private void handleHelp(CommandSender sender) {
-        sender.sendMessage(Component.empty());
-        sender.sendMessage(msg(Component.text("━━ AntiSeedCracker Commands ━━", NamedTextColor.GOLD)));
+        ChatTheme.send(sender, Component.empty());
+        ChatTheme.send(sender, ChatTheme.header(sender, "Commands", "v" + PlatformUtil.getPluginVersion(plugin)));
         if (sender.hasPermission(PERM_VERIFY)) {
-            sender.sendMessage(helpLine("/asc verify",                       "Run live <5ms runtime self-tests on every layer"));
+            ChatTheme.send(sender, helpLine(sender, "/asc verify", true, "Run 9 live runtime probes (<5ms)"));
         }
         if (sender.hasPermission(PERM_REPORT)) {
-            sender.sendMessage(helpLine("/asc report",                       "Export sanitized HTML + JSON bundle for GitHub issues"));
+            ChatTheme.send(sender, helpLine(sender, "/asc report", true, "Export sanitized HTML + JSON dashboard"));
         }
         if (sender.hasPermission(PERM_INSPECT)) {
-            sender.sendMessage(helpLine("/asc inspect <player>",             "View explainable Recon 2.0 behavioral breakdown"));
+            ChatTheme.send(sender, helpLine(sender, "/asc inspect <player>", false, "Inspect Recon 4.0 telemetry"));
         }
         if (sender.hasPermission(PERM_STATUS)) {
-            sender.sendMessage(helpLine("/asc audit",                        "Audit spigot.yml, Paper 26.1-26.4.1, bedrock & level-seed"));
-            sender.sendMessage(helpLine("/asc generate-salts [paper|spigot]", "Print SecureRandom structure salts for new worlds"));
-            sender.sendMessage(helpLine("/asc status",                       "Show active protection layers"));
-            sender.sendMessage(helpLine("/asc stats",                        "Show audit log event totals"));
-            sender.sendMessage(helpLine("/asc logs [limit]",                 "Show 1-50 most recent audit events"));
-            sender.sendMessage(helpLine("/asc info",                         "Show version and platform"));
+            ChatTheme.send(sender, helpLine(sender, "/asc audit", true, "Audit Paper, salts, bedrock & level-seed"));
+            ChatTheme.send(sender, helpLine(sender, "/asc generate-salts [paper|spigot]", false, "Generate SecureRandom structure salts"));
+            ChatTheme.send(sender, helpLine(sender, "/asc status", true, "Show active protection & Anti-ESP layers"));
+            ChatTheme.send(sender, helpLine(sender, "/asc stats", true, "Show audit event totals"));
+            ChatTheme.send(sender, helpLine(sender, "/asc logs [limit]", false, "Show 1–50 recent audit events"));
+            ChatTheme.send(sender, helpLine(sender, "/asc info", true, "Show version, platform & project links"));
         }
         if (sender.hasPermission(PERM_MANAGE)) {
-            sender.sendMessage(helpLine("/asc reload",                       "Reload config and restart listeners"));
-            sender.sendMessage(helpLine("/asc toggle <feature> [true|false]", "Toggle a feature live"));
+            ChatTheme.send(sender, helpLine(sender, "/asc generate-bedrock-datapack [world]", false, "Create bedrock randomizer datapack ZIP"));
+            ChatTheme.send(sender, helpLine(sender, "/asc reload", true, "Reload config and restart listeners"));
+            ChatTheme.send(sender, helpLine(sender, "/asc toggle <feature> [true|false]", false, "Toggle any protection layer live"));
         }
-        sender.sendMessage(Component.empty());
+        ChatTheme.send(sender, Component.empty());
     }
 
-    private static Component helpLine(String usage, String description) {
-        return Component.text("  " + usage + " ", NamedTextColor.WHITE)
-                .append(Component.text("- " + description, NamedTextColor.GRAY));
-    }
-
-    private static Component msg(Component body) {
-        return PREFIX.append(body);
+    private static Component helpLine(CommandSender sender, String usage, boolean directRun, String description) {
+        int argPos = usage.indexOf('<') > 0 ? usage.indexOf('<') : usage.indexOf('[');
+        String baseCmd = (directRun || argPos <= 0) ? usage : usage.substring(0, argPos);
+        Component cmdComp = Component.text("  " + usage, ChatTheme.BRAND);
+        if (ChatTheme.isPlayer(sender)) {
+            cmdComp = cmdComp
+                    .clickEvent(directRun ? ClickEvent.runCommand(baseCmd.trim()) : ClickEvent.suggestCommand(baseCmd))
+                    .hoverEvent(HoverEvent.showText(Component.text(
+                            (directRun ? "Click to run " : "Click to fill ") + usage + "\n" + description, ChatTheme.TEXT)));
+        }
+        return cmdComp.append(Component.text(" · " + description, ChatTheme.MUTED));
     }
 
     private static Component statusLine(String label, boolean enabled) {
+        return statusLine(label, enabled, "");
+    }
+
+    private static Component statusLine(String label, boolean enabled, String suffix) {
         return Component.text("  ")
-                .append(Component.text(label, NamedTextColor.GRAY))
-                .append(Component.text(": ", NamedTextColor.DARK_GRAY))
-                .append(enabled
-                        ? Component.text("enabled", NamedTextColor.GREEN)
-                        : Component.text("disabled", NamedTextColor.RED));
+                .append(ChatTheme.boolBadge(enabled))
+                .append(Component.text(" " + label, ChatTheme.TEXT))
+                .append(suffix == null || suffix.isEmpty()
+                        ? Component.empty()
+                        : Component.text(suffix, ChatTheme.MUTED));
     }
 }

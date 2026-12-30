@@ -11,7 +11,7 @@ body:
     id: plugin-version
     attributes:
       label: Plugin Version
-      placeholder: "3.1.0"
+      placeholder: "6.6.0"
     validations:
       required: true
 
@@ -19,7 +19,7 @@ body:
     id: server-software
     attributes:
       label: Server Software & Version
-      placeholder: "Paper 26.1.2 build 58 / Folia 26.1.2 build 8"
+      placeholder: "Paper 26.4.1 / Folia 26.3 / Spigot 26.4"
     validations:
       required: true
 
@@ -27,7 +27,7 @@ body:
     id: java-version
     attributes:
       label: Java Version
-      placeholder: "Java 21.0.5 / Java 25.0.3"
+      placeholder: "Java 25.0.x"
     validations:
       required: true
 

@@ -194,7 +194,7 @@ public final class WorldConfigAuditor {
                         hardenedCount++;
                     }
                 }
-                manualSetsHardened = hardenedCount >= 18;
+                manualSetsHardened = hardenedCount == VANILLA_PAPER_264_SALTS.size();
             }
             paperStructureSeedsRandom = paperStructureSeedsAutoFlag || manualSetsHardened;
 
@@ -294,14 +294,24 @@ public final class WorldConfigAuditor {
     private static boolean directoryContainsBedrockRule(Path datapackDir) {
         Path dataDir = datapackDir.resolve("data");
         if (!Files.isDirectory(dataDir)) return false;
-        try (Stream<Path> walk = Files.walk(dataDir, 6)) {
-            return walk.limit(MAX_DATAPACK_SCAN_ITEMS)
-                    .filter(Files::isRegularFile)
-                    .map(p -> datapackDir.relativize(p).toString().replace('\\', '/'))
-                    .anyMatch(WorldConfigAuditor::isBedrockWorldgenRulePath);
+        // Walk data/<namespace>/worldgen/ directly so large datapacks with >256 recipes/advancements never truncate worldgen rules.
+        try (Stream<Path> namespaces = Files.list(dataDir)) {
+            for (Path nsDir : namespaces.limit(64).toList()) {
+                if (!Files.isDirectory(nsDir)) continue;
+                Path worldgenDir = nsDir.resolve("worldgen");
+                if (!Files.isDirectory(worldgenDir)) continue;
+                try (Stream<Path> walk = Files.walk(worldgenDir, 5)) {
+                    boolean found = walk.limit(MAX_DATAPACK_SCAN_ITEMS * 4L)
+                            .filter(Files::isRegularFile)
+                            .map(p -> datapackDir.relativize(p).toString().replace('\\', '/'))
+                            .anyMatch(WorldConfigAuditor::isBedrockWorldgenRulePath);
+                    if (found) return true;
+                } catch (IOException ignored) { }
+            }
         } catch (IOException ignored) {
             return false;
         }
+        return false;
     }
 
     private static boolean zipContainsBedrockRule(File zipFile) {

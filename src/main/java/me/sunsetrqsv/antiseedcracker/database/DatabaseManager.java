@@ -320,6 +320,7 @@ public final class DatabaseManager {
         ENCHANT_RNG_RANDOMIZED,
         STRUCTURE_RECON_FLAGGED,
         COMMAND_PROBING_FLAGGED,
-        GLOBAL_SOUND_COORD_SPOOFED
+        GLOBAL_SOUND_COORD_SPOOFED,
+        ANTI_ESP_SCRUBBED
     }
 }

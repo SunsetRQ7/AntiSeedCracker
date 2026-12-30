@@ -55,6 +55,7 @@ public final class GlobalSoundCoordInterceptor extends PacketListenerAbstract {
 
     private final AntiSeedCrackerPlugin plugin;
     private final Map<UUID, Long> cachedPlayerPos = new ConcurrentHashMap<>();
+    private final Map<Integer, Long> lastEffectLogSecond = new ConcurrentHashMap<>();
     private final LongAdder spoofedPacketCount = new LongAdder();
 
     public GlobalSoundCoordInterceptor(AntiSeedCrackerPlugin plugin) {
@@ -81,7 +82,7 @@ public final class GlobalSoundCoordInterceptor extends PacketListenerAbstract {
     static int unpackZ(long packed) { return (int) ((packed << 26) >> 38); }
     static int unpackY(long packed) { return (int) ((packed << 52) >> 52); }
 
-    static int clampCoord(int coord) {
+    public static int clampCoord(int coord) {
         return Math.max(-MAX_WORLD_BORDER_COORD, Math.min(MAX_WORLD_BORDER_COORD, coord));
     }
 
@@ -147,7 +148,11 @@ public final class GlobalSoundCoordInterceptor extends PacketListenerAbstract {
 
             DatabaseManager db = plugin.getDatabaseManager();
             if (db != null && cfg.isDatabaseLogEvents()) {
-                logSpoofedEvent(db, user, "EFFECT " + wrapper.getType() + " origin masked");
+                long epochSec = System.currentTimeMillis() / 1000L;
+                Long prevSec = lastEffectLogSecond.put(wrapper.getType(), epochSec);
+                if (prevSec == null || prevSec != epochSec) {
+                    logSpoofedEvent(db, user, "EFFECT " + wrapper.getType() + " origin masked");
+                }
             }
         } catch (Exception e) {
             event.setLastUsedWrapper(null);

@@ -9,6 +9,13 @@ import me.sunsetrqsv.antiseedcracker.listeners.StructureReconMonitor;
 import me.sunsetrqsv.antiseedcracker.listeners.StructureReconMonitor.ReconEvaluation;
 import me.sunsetrqsv.antiseedcracker.listeners.StructureReconMonitor.ReconTier;
 import me.sunsetrqsv.antiseedcracker.listeners.StructureReconMonitor.VisitSample;
+import com.github.retrooper.packetevents.protocol.component.ComponentTypes;
+import com.github.retrooper.packetevents.protocol.component.PatchableComponentMap;
+import com.github.retrooper.packetevents.protocol.component.StaticComponentMap;
+import com.github.retrooper.packetevents.protocol.nbt.NBTCompound;
+import com.github.retrooper.packetevents.protocol.nbt.NBTLong;
+import com.github.retrooper.packetevents.protocol.nbt.NBTString;
+import me.sunsetrqsv.antiseedcracker.packets.AntiEspInterceptor;
 import me.sunsetrqsv.antiseedcracker.packets.EnchantmentPacketInterceptor;
 import me.sunsetrqsv.antiseedcracker.packets.GlobalSoundCoordInterceptor;
 import me.sunsetrqsv.antiseedcracker.packets.MapSeedInterceptor;
@@ -88,7 +95,7 @@ public final class ProtectionVerifier {
 
     private ProtectionVerifier() {}
 
-    /** Executes all 8 non-destructive runtime probes against the live plugin instance. */
+    /** Executes all 9 non-destructive runtime probes against the live plugin instance. */
     public static VerificationReport verifyLive(AntiSeedCrackerPlugin plugin) {
         long startAll = System.nanoTime();
         PluginConfig cfg = plugin.getPluginConfig();
@@ -96,7 +103,7 @@ public final class ProtectionVerifier {
         boolean peReady = isPacketEventsReady(plugin);
         ServerVersion serverVersion = resolveServerVersion();
 
-        List<CheckResult> results = new ArrayList<>(8);
+        List<CheckResult> results = new ArrayList<>(9);
         results.add(probeHashedSeed(cfg.isInterceptLogin() || cfg.isInterceptRespawn(), peReady, serverVersion, seedManager));
         results.add(probeBrigadierCommandShield(plugin.getCommandProtectionListener() != null));
         results.add(probeEnchantmentRng(
@@ -111,7 +118,13 @@ public final class ProtectionVerifier {
                 cfg.isSpoofDistantThunder(),
                 cfg.getThunderMaxUnspoofedDistance(),
                 peReady && plugin.getGlobalSoundCoordInterceptor() != null));
-        results.add(probeExplorerMapScrubber(cfg.isTreasureMapProtectionEnabled(), peReady, seedManager));
+        results.add(probeExplorerMapScrubber(
+                cfg.isTreasureMapProtectionEnabled(),
+                peReady && plugin.getMapSeedInterceptor() != null,
+                seedManager));
+        results.add(probeAntiEspShield(
+                cfg.isAntiEspEnabled(),
+                peReady && plugin.getAntiEspInterceptor() != null));
         results.add(probeStructureReconMonitor(
                 cfg.isStructureReconMonitorEnabled(),
                 plugin.getStructureReconMonitor() != null));
@@ -319,6 +332,53 @@ public final class ProtectionVerifier {
                 "8-channel map scrubber active (including 26.3+ Abandoned Camp maps).");
     }
 
+    public static CheckResult probeAntiEspShield(boolean enabled, boolean listenerRegistered) {
+        long t0 = System.nanoTime();
+        if (!enabled) {
+            return new CheckResult("anti_esp_shield", "Anti-ESP Shield",
+                    Status.OPT_IN, EvidenceSource.CONFIG_SNAPSHOT, elapsedMicros(t0),
+                    "Dedicated Anti-ESP shield disabled in config (anti_esp.enabled=false).");
+        }
+        if (!listenerRegistered) {
+            return new CheckResult("anti_esp_shield", "Anti-ESP Shield",
+                    Status.FAIL, EvidenceSource.RUNTIME_PROBE, elapsedMicros(t0),
+                    "AntiEspInterceptor is not registered on PacketEvents.");
+        }
+        boolean equipOk = true;
+        if (PacketEvents.getAPI() != null) {
+            PatchableComponentMap probeMap = new PatchableComponentMap(StaticComponentMap.EMPTY);
+            probeMap.set(ComponentTypes.DAMAGE, 42);
+            equipOk = AntiEspInterceptor.scrubEquipmentComponents(probeMap, false)
+                    && !probeMap.has(ComponentTypes.DAMAGE);
+        }
+
+        NBTCompound probeNbt = new NBTCompound();
+        probeNbt.setTag("LootTable", new NBTString("minecraft:chests/end_city_treasure"));
+        probeNbt.setTag("LootTableSeed", new NBTLong(123456789L));
+        boolean nbtOk = AntiEspInterceptor.scrubBlockEntityNbt(probeNbt)
+                && !probeNbt.contains("LootTable")
+                && !probeNbt.contains("LootTableSeed");
+
+        boolean attrOk = AntiEspInterceptor.isSensitivePlayerAttributeKey("minecraft:max_health")
+                && AntiEspInterceptor.isSensitivePlayerAttributeKey("minecraft:armor")
+                && !AntiEspInterceptor.isSensitivePlayerAttributeKey("minecraft:movement_speed");
+        Float jitterMid = AntiEspInterceptor.maskOtherPlayerHealth(11.0f, true, 101);
+        int maskedDur = AntiEspInterceptor.maskEffectDurationTicks(101, 5, 1800);
+        boolean healthOk = Float.valueOf(20.0f).equals(AntiEspInterceptor.maskOtherPlayerHealth(7.5f, false))
+                && jitterMid != null && jitterMid >= 13.0f && jitterMid <= 15.5f
+                && AntiEspInterceptor.maskOtherPlayerHealth(0.0f, true, 101) == null
+                && maskedDur >= 220 && maskedDur <= 960;
+
+        if (!equipOk || !nbtOk || !attrOk || !healthOk) {
+            return new CheckResult("anti_esp_shield", "Anti-ESP Shield",
+                    Status.FAIL, EvidenceSource.RUNTIME_PROBE, elapsedMicros(t0),
+                    "Anti-ESP runtime self-test failed (equip/NBT/attribute/health check).");
+        }
+        return new CheckResult("anti_esp_shield", "Anti-ESP Shield",
+                Status.PASS, EvidenceSource.RUNTIME_PROBE, elapsedMicros(t0),
+                "Netty Anti-ESP v2.0 verified (quantized HP, potion amplifier/duration, elytra-safe equip, NBT, attrs).");
+    }
+
     public static CheckResult probeStructureReconMonitor(boolean enabled, boolean listenerRegistered) {
         long t0 = System.nanoTime();
         if (!enabled) {
@@ -331,7 +391,7 @@ public final class ProtectionVerifier {
                     Status.FAIL, EvidenceSource.RUNTIME_PROBE, elapsedMicros(t0),
                     "StructureReconMonitor listener is not registered.");
         }
-        // Pure ephemeral Recon 2.0 proof: straight Elytra highway stays NORMAL, 5-type zigzag triggers SUSPICIOUS.
+        // Ephemeral Recon 4.0 check: straight Elytra highway stays NORMAL, 5-type zigzag triggers SUSPICIOUS.
         long base = 1_700_000_000_000L;
         List<VisitSample> highway = List.of(
                 new VisitSample(base,           "village",        0,    0, 0, 0, 9.40),
@@ -354,12 +414,12 @@ public final class ProtectionVerifier {
         if (!campCanonicalOk || highwayEval.tier() != ReconTier.NORMAL || hopperEval.tier() != ReconTier.SUSPICIOUS) {
             return new CheckResult("structure_recon_monitor", "Structure Recon Monitor",
                     Status.FAIL, EvidenceSource.RUNTIME_PROBE, elapsedMicros(t0),
-                    "Recon 2.0 calibration mismatch (highway=" + highwayEval.tier()
+                    "Recon 4.0 calibration mismatch (highway=" + highwayEval.tier()
                             + ", hopper=" + hopperEval.tier() + ").");
         }
         return new CheckResult("structure_recon_monitor", "Structure Recon Monitor",
                 Status.PASS, EvidenceSource.RUNTIME_PROBE, elapsedMicros(t0),
-                "Recon 2.0 calibrated (highway=NORMAL, 5-type zigzag=SUSPICIOUS; alert-only).");
+                "Recon 4.0 Quantum-Physics calibrated (Rényi-H₂, QJSD, Schnakenberg σ; highway=NORMAL, zigzag=SUSPICIOUS).");
     }
 
     public static CheckResult probePaperWorldgenConfig(WorldConfigAuditor.AuditReport audit) {
@@ -380,6 +440,7 @@ public final class ProtectionVerifier {
         if (audit.weakStringLevelSeed()) gaps.add("weak level-seed");
         if (audit.exposedPaperSlimeSeed()) gaps.add("default slime-seed");
         if (audit.paperSanitizerBypassRisk()) gaps.add("sanitizer bypass");
+        if (audit.paperLodestoneUnobfuscated()) gaps.add("lodestone_tracker unobfuscated");
 
         if (!gaps.isEmpty()) {
             return new CheckResult("paper_worldgen_config", "Paper Worldgen Config",
