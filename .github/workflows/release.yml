@@ -8,27 +8,85 @@ on:
 permissions:
   contents: write
 
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
   release:
+    name: Build & Publish GitHub Release
     runs-on: ubuntu-latest
 
     steps:
-      - uses: actions/checkout@v6
+      - name: Checkout repository
+        uses: actions/checkout@v6
 
-      - name: Set up JDK 25
+      - name: Set up Temurin JDK 25
         uses: actions/setup-java@v6
         with:
           java-version: '25'
           distribution: 'temurin'
-          cache: maven
           problem-matcher: true
 
-      - name: Verify & Package with Maven
-        run: mvn -B clean verify
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Build, Test & Package Universal JARs
+        run: ./gradlew clean check assemble --no-daemon
+
+      - name: Verify Java 21 Bytecode & Generate Checksums
+        run: |
+          python3 - << 'EOF'
+          import glob, hashlib, struct, zipfile
+          from pathlib import Path
+
+          jars = sorted(glob.glob("bukkit/build/libs/AntiSeedCracker-*-Bukkit.jar")) + \
+                 sorted(glob.glob("sponge/build/libs/AntiSeedCracker-*-Sponge.jar"))
+          assert len(jars) == 2, f"Expected 2 universal JARs, found: {jars}"
+
+          sha_lines = []
+          for jar_path in jars:
+              jar = Path(jar_path)
+              with zipfile.ZipFile(jar) as z:
+                  for info in z.infolist():
+                      if info.filename.endswith(".class") and not info.filename.startswith("META-INF/versions/"):
+                          data = z.read(info.filename)
+                          if len(data) >= 8 and data[:4] == b"\xca\xfe\xba\xbe":
+                              major = struct.unpack(">H", data[6:8])[0]
+                              assert major <= 65, f"{jar.name}:{info.filename} has major={major} > 65"
+              digest = hashlib.sha256(jar.read_bytes()).hexdigest()
+              sha_lines.append(f"{digest}  {jar.name}")
+              print(f"Verified {jar.name}: sha256={digest}")
+
+          Path("SHA256SUMS.txt").write_text("\n".join(sha_lines) + "\n", encoding="utf-8")
+          EOF
+
+      - name: Extract Release Notes from CHANGELOG.md
+        env:
+          TAG_NAME: ${{ github.ref_name }}
+        run: |
+          python3 - << 'EOF'
+          import os, re
+          from pathlib import Path
+
+          version = os.environ["TAG_NAME"].lstrip("v")
+          changelog = Path("CHANGELOG.md").read_text(encoding="utf-8")
+          pattern = rf"^## \[{re.escape(version)}\][^\n]*\n(.*?)(?=^## \[|\Z)"
+          match = re.search(pattern, changelog, flags=re.MULTILINE | re.DOTALL)
+          if match:
+              body = match.group(1).strip() + "\n"
+          else:
+              body = f"Release {version}\n"
+          Path("release_notes.md").write_text(body, encoding="utf-8")
+          print(f"Extracted {len(body)} chars of release notes for {version}.")
+          EOF
 
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v3
         with:
-          files: target/AntiSeedCracker-*.jar
+          body_path: release_notes.md
+          files: |
+            bukkit/build/libs/AntiSeedCracker-*-Bukkit.jar
+            sponge/build/libs/AntiSeedCracker-*-Sponge.jar
+            SHA256SUMS.txt
           fail_on_unmatched_files: true
-          generate_release_notes: true

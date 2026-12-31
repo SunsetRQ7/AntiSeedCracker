@@ -1,0 +1,36 @@
+{
+  "loader": {
+    "name": "java_plain",
+    "version": "1.0"
+  },
+  "license": "GPL-3.0-only",
+  "plugins": [
+    {
+      "id": "antiseedcracker",
+      "entrypoint": "me.sunsetrqsv.antiseedcracker.sponge.AntiSeedCrackerSpongePlugin",
+      "name": "AntiSeedCracker",
+      "description": "World seed protection, Netty packet hardening, and bedrock datapack generator for SpongeAPI 12-22 (MC 1.21-26.4.1).",
+      "version": "6.7.0",
+      "contributors": [
+        {
+          "name": "SunsetRQ7_",
+          "description": "Author"
+        }
+      ],
+      "dependencies": [
+        {
+          "id": "spongeapi",
+          "version": ">=12.0.0",
+          "load-order": "after",
+          "optional": false
+        },
+        {
+          "id": "packetevents",
+          "version": ">=2.11.0",
+          "load-order": "after",
+          "optional": false
+        }
+      ]
+    }
+  ]
+}

@@ -1,4 +1,4 @@
-# AntiSeedCracker Threat Model (`v6.6.0`)
+# AntiSeedCracker Threat Model (`v6.7.0`)
 
 This document defines the adversary capabilities, STRIDE threat surface, honest mitigation boundaries, and automated empirical proofs for AntiSeedCracker on Minecraft `26.1`–`26.4.1`.
 
@@ -23,7 +23,7 @@ This document defines the adversary capabilities, STRIDE threat surface, honest 
 | Explorer Map structure coords (incl. `26.3+` Abandoned Camp) | Information Disclosure | `MapSeedInterceptor` (8-channel scrubber with recursive Bundle/Shulker inspection and macro-cell coordinate anchoring) | Enabled | Toggleable via `treasure_map_protection.enabled` or `/asc toggle treasuremap`. |
 | Diagnostic report secret/PII leakage or HTML XSS | Information Disclosure / Tampering | `DiagnosticReportGenerator` (allowlist-only DTO, zero-JS strict CSP, HTML escaping, BiDi stripping, symlink rejection, atomic write, 10-bundle cap) | Enabled | Never reads or emits world seeds, `secret.key`, IPs, OS paths, player PII, or raw logs. |
 
-## Empirical Proof Matrix (`mvn clean verify`)
+## Empirical Proof Matrix (`./gradlew clean check assemble`)
 
 Every critical security claim is backed by deterministic, automated JUnit 5 verification in `src/test/java/me/sunsetrqsv/antiseedcracker/security/` and runs on every commit via GitHub Actions (`.github/workflows/build.yml`):
 

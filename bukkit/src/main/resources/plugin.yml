@@ -1,0 +1,67 @@
+name: AntiSeedCracker
+version: '6.7.0'
+main: me.sunsetrqsv.antiseedcracker.AntiSeedCrackerPlugin
+api-version: '1.21'
+folia-supported: true
+author: SunsetRQ7_
+description: >
+  World seed protection, live runtime verifier, and server config auditor for Paper, Purpur, Folia, Leaf, Canvas, Spigot, and CraftBukkit 1.21-26.4.1.
+softdepend:
+  - ProtocolLib
+  - ProtocolSupport
+  - ViaVersion
+  - ViaBackwards
+  - ViaRewind
+  - Geyser-Spigot
+  - floodgate
+
+commands:
+  asc:
+    aliases: [antiseedcracker]
+    description: AntiSeedCracker administration command.
+    usage: /asc <verify|report|inspect|audit|generate-salts|generate-bedrock-datapack|reload|toggle|status|stats|logs|info|help>
+
+permissions:
+  antiseedcracker.admin:
+    description: Full access to all AntiSeedCracker administration commands and alerts.
+    default: op
+    children:
+      antiseedcracker.admin.status: true
+      antiseedcracker.admin.manage: true
+      antiseedcracker.admin.verify: true
+      antiseedcracker.admin.report: true
+      antiseedcracker.admin.inspect: true
+      antiseedcracker.alerts: true
+  antiseedcracker.admin.status:
+    description: View-only access (/asc audit, generate-salts, status, stats, logs, info, help).
+    default: op
+    children:
+      antiseedcracker.admin.verify: true
+      antiseedcracker.admin.inspect: true
+  antiseedcracker.admin.verify:
+    description: Run live runtime verification probes (/asc verify).
+    default: op
+  antiseedcracker.admin.report:
+    description: Export sanitized HTML + JSON diagnostic reports (/asc report).
+    default: op
+  antiseedcracker.admin.inspect:
+    description: Inspect structure recon activity for a player (/asc inspect <player>).
+    default: op
+  antiseedcracker.admin.manage:
+    description: Access to /asc reload, /asc toggle, and /asc generate-bedrock-datapack.
+    default: op
+  antiseedcracker.alerts:
+    description: Receive live in-game security alerts.
+    default: op
+  antiseedcracker.bypass.seed:
+    description: Bypass /seed and extra blocked commands.
+    default: false
+  antiseedcracker.bypass.locate:
+    description: Bypass /locate and /locatebiome spoofing.
+    default: false
+  antiseedcracker.bypass.eye:
+    description: Bypass Eye of Ender redirection.
+    default: false
+  antiseedcracker.bypass.recon:
+    description: Exempt player from structure reconnaissance monitoring.
+    default: op

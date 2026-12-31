@@ -1,4 +1,4 @@
-# AntiSeedCracker Architecture (`v6.6.0`)
+# AntiSeedCracker Architecture (`v6.7.0`)
 
 AntiSeedCracker is a multi-layer, Folia-native, zero-friction seed and coordinate protection platform for Paper, Purpur, Folia, Leaf, and Canvas `26.1`–`26.4.1` running on **Java 25**.
 

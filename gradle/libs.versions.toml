@@ -1,0 +1,36 @@
+[versions]
+packetevents = "2.15.1"
+adventure = "4.26.1"
+bstats = "3.2.1"
+folia-api = "26.1.2.build.8-stable"
+guava = "33.6.0-jre"
+gson = "2.14.0"
+junit = "5.14.5"
+mockito = "5.25.0"
+asm = "9.11.1"
+shadow = "9.6.1"
+sponge-api = "12.0.0"
+
+[libraries]
+folia-api = { module = "dev.folia:folia-api", version.ref = "folia-api" }
+packetevents-api = { module = "com.github.retrooper:packetevents-api", version.ref = "packetevents" }
+packetevents-spigot = { module = "com.github.retrooper:packetevents-spigot", version.ref = "packetevents" }
+packetevents-sponge = { module = "com.github.retrooper:packetevents-sponge", version.ref = "packetevents" }
+guava = { module = "com.google.guava:guava", version.ref = "guava" }
+gson = { module = "com.google.code.gson:gson", version.ref = "gson" }
+adventure-api = { module = "net.kyori:adventure-api", version.ref = "adventure" }
+adventure-key = { module = "net.kyori:adventure-key", version.ref = "adventure" }
+adventure-minimessage = { module = "net.kyori:adventure-text-minimessage", version.ref = "adventure" }
+adventure-legacy = { module = "net.kyori:adventure-text-serializer-legacy", version.ref = "adventure" }
+adventure-gson = { module = "net.kyori:adventure-text-serializer-gson", version.ref = "adventure" }
+adventure-plain = { module = "net.kyori:adventure-text-serializer-plain", version.ref = "adventure" }
+adventure-slf4j = { module = "net.kyori:adventure-text-logger-slf4j", version.ref = "adventure" }
+bstats-bukkit = { module = "org.bstats:bstats-bukkit", version.ref = "bstats" }
+bstats-sponge = { module = "org.bstats:bstats-sponge", version.ref = "bstats" }
+junit-jupiter = { module = "org.junit.jupiter:junit-jupiter", version.ref = "junit" }
+junit-platform-launcher = { module = "org.junit.platform:junit-platform-launcher" }
+mockito-core = { module = "org.mockito:mockito-core", version.ref = "mockito" }
+asm = { module = "org.ow2.asm:asm", version.ref = "asm" }
+
+[plugins]
+shadow = { id = "com.gradleup.shadow", version.ref = "shadow" }

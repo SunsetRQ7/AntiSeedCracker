@@ -1,5 +1,21 @@
 # Changelog
 
+## [6.7.0] - 2026-12-31
+
+### Added
+- **Multi-Module Gradle Build & Universal JARs (`1.21.0`–`26.4.1`)**: Switched the build to Gradle 9.9.4 targeting Java 21 bytecode (`--release 21`), shipping two universal JARs: `AntiSeedCracker-6.7.0-Bukkit.jar` (Paper, Purpur, Folia, Leaf, Canvas, Spigot, CraftBukkit) and `AntiSeedCracker-6.7.0-Sponge.jar` (SpongeAPI `12`–`22` with PacketEvents).
+- **Shared Design System (`AscTheme`)**: Unified color tokens, status badges, and interactive chat pills across Bukkit, Sponge, and HTML diagnostic reports. Added a distinct color for `UNVERIFIED` checks in HTML reports.
+- **Sponge Feature & Command Parity**: Added `/asc help`, clickable `/asc status`, `/asc verify`, optional-state `/asc toggle <feature>` (flips state when omitted) with `[Undo]`, dynamic plugin version reporting, and async execution for `/asc audit` and `/asc generate-bedrock-datapack`.
+
+### Changed
+- **Compact Admin Chat UI**: Reworked `/asc status` into a compact overview with clickable drill-down groups (`core`, `esp`, `worldgen`, `monitors`) and `[ON]`/`[OFF]` pills so output fits inside the default 10-line Minecraft chat window. Paginated `/asc help` and `/asc logs`, made `/asc verify` failure-first with a collapsed summary of passing checks, and added direct action buttons to `/asc audit` and `/asc toggle`.
+- **Plain-Language Diagnostics**: Replaced internal implementation jargon in `/asc verify`, `/asc inspect`, and `/asc generate-salts` with plain-English explanations and hover tooltips.
+- **Survival-Safe Defaults**: World-altering protections (`eye_of_ender_protection`, `treasure_map_protection`, `end_spikes`, `end_cities`, `slime_chunk_obfuscation`) default to `false` (opt-in) so fresh installs never surprise survival players.
+
+### Fixed
+- **MC `26.4.1` Shelf Display Item Leak (Paper `#14614`)**: Extended `AntiEspInterceptor.scrubBlockEntityNbt` to recursively scrub nested item/container compounds (`Items`, `items`, `item`, `Item`, `components`, `tag`, bounded depth 6) so shelf display items do not leak enchantment or container NBT.
+- **Anti-ESP Entity Ownership & Recon False Positives**: Fixed atomic entity-ID ownership tracking and `selfId <= 0` guards in `AntiEspInterceptor`, gated `StructureReconMonitor` interactions within 64 blocks / 5 minutes with counter reset, cleaned up `CommandProtectionListener` on disable, and fixed legacy `&` formatting with `<arg>` tokens in `ChatTheme.parseUserText`.
+
 ## [6.6.0] - 2026-12-30
 
 ### Added

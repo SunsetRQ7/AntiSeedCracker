@@ -1,0 +1,139 @@
+config_version: 8
+stealth_mode: true
+
+command_protection:
+  # Local server console already has access to level.dat, so keep false unless you want console /seed blocked too.
+  block_console_seed: false
+  block_rcon_seed: true
+
+seed_obfuscation:
+  intercept_login: true
+  intercept_respawn: true
+  # Keep false so the spoofed hashedSeed stays stable across respawns instead of revealing spoofing.
+  rotate_on_respawn: false
+
+coordinate_protection:
+  # Rewrites global sound event coordinates (Wither spawn 1023, Dragon death 1028, End Portal 1038)
+  # to the receiving player's location. Sounds play identically with zero gameplay impact.
+  spoof_global_sounds: true
+  # Masks distant thunder sound origins beyond the horizontal block radius below to stop base triangulation.
+  spoof_distant_thunder: true
+  thunder_max_unspoofed_distance: 128
+
+anti_esp:
+  # Packet-level Anti-ESP protection (Folia-safe).
+  enabled: true
+  # Strips durability, enchantment levels (preserving visual glint), lodestone coords, and nested shulker/bundle data on non-self equipment.
+  obfuscate_equipment: true
+  # Scrubs lodestone coordinates and nested shulker/bundle/loot metadata on dropped items and item frames.
+  scrub_dropped_items: true
+  # Strips LootTable and LootTableSeed NBT tags from outbound block-entity packets.
+  strip_block_entity_loot_seed: true
+  # Masks other players' max_health, armor, and armor_toughness attributes without affecting movement/physics.
+  mask_other_player_attributes: true
+  # Masks other players' living health metadata (preserving 0.0f death state; never touches mobs/bosses/self).
+  mask_other_player_health: true
+  # Health masking mode for other players: QUANTIZED (coarse buckets: 20/14/8 HP) or FIXED_FULL (constant 20.0f).
+  health_spoof_mode: QUANTIZED
+  # Scrubs other players' potion effect amplifiers (26.x i16) and exact durations while preserving visible combat particles.
+  scrub_potion_effects: true
+  # Scrubs other players' absorption hearts and underwater air ticks to defeat Nametags/Health-ESP.
+  scrub_absorption_and_air: true
+  # Clamps non-self equipment stack counts to 1 so ESP cannot count totems/golden apples/crystals (dropped items untouched).
+  sanitize_equipment_count: true
+  # Preserves minecraft:damage on minecraft:elytra so broken-elytra textures still render accurately (Paper 26.x rule).
+  preserve_elytra_damage: true
+  # Opt-in: also strip CUSTOM_DATA on non-self items (keep false if you use ItemsAdder/Oraxen/custom resource-pack models).
+  strip_custom_data: false
+
+enchantment_rng:
+  enabled: true
+  mask_window_property: true
+
+loot_rng:
+  enabled: true
+
+config_auditor:
+  enabled: true
+  run_on_startup: true
+
+structure_protection:
+  # Opt-in: shuffles End pillar heights while preserving iron-bar cages. Off by default so existing End builds stay untouched.
+  end_spikes:
+    enabled: false
+    worlds:
+      - world_the_end
+    modify_world: true
+
+  # Opt-in: replaces End City stained glass patterns. Off by default so existing End Cities stay untouched.
+  end_cities:
+    enabled: false
+    worlds:
+      - world_the_end
+    modify_world: true
+
+  spoof_locate_command:
+    enabled: true
+    max_offset: 2000
+
+seed_integrity_monitor:
+  enabled: true
+
+slime_chunk_obfuscation:
+  enabled: false
+  worlds: []
+
+structure_recon_monitor:
+  enabled: true
+  threshold: 6
+  min_distinct_types: 2
+  window_seconds: 900
+  alert_cooldown_seconds: 300
+  teleport_grace_seconds: 5
+  ignore_creative_and_spectator: true
+  tracked_structures: []
+
+eye_of_ender_protection:
+  # Opt-in: redirects Eyes of Ender to fake strongholds. Off by default so survival players can still reach real End Portals.
+  enabled: false
+  worlds:
+    - world
+  fake_stronghold_min_distance: 800
+  fake_stronghold_max_distance: 4000
+
+treasure_map_protection:
+  # Opt-in: scrubs structure explorer map markers across outbound packets (including Abandoned Camp maps).
+  # Off by default so Cartographer and Buried Treasure maps still lead survival players to real structures.
+  enabled: false
+  scrub_item_components: true
+  scrub_merchant_offers: true
+  scrub_entity_metadata: true
+  # Opt-in: wipes terrain pixels on matched structure explorer maps to prevent coastal/biome-contour matching.
+  scrub_map_pixels: false
+
+update_checker:
+  enabled: true
+  modrinth_id: "gQUW81Bf"
+
+database:
+  enabled: true
+  log_events: true
+  max_event_age_days: 30
+
+messages:
+  # Used only when stealth_mode is false.
+  seed_blocked_player: "&cUnknown or incomplete command, see below for error"
+  seed_blocked_console: "&c[AntiSeedCracker] Seed access is restricted."
+
+extra_blocked_commands:
+  - "seedcracker"
+  - "seedfind"
+  - "worldseedinfo"
+  - "mv info"
+  - "mvinfo"
+  - "mvi"
+
+command_probing_monitor:
+  enabled: true
+  threshold: 5
+  window_seconds: 30

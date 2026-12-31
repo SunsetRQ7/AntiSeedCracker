@@ -16,54 +16,52 @@ concurrency:
 
 jobs:
   build:
-    name: Build, Security Suite & JaCoCo (Java 25)
+    name: Build, Test & Verify Universal JARs (Bukkit + Sponge)
     runs-on: ubuntu-latest
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v6
 
-      - name: Set up Temurin JDK 25 & Maven cache
+      - name: Set up Temurin JDK 25
         uses: actions/setup-java@v6
         with:
           java-version: '25'
           distribution: 'temurin'
-          cache: maven
           problem-matcher: true
 
-      - name: Test, Verify & Package with Maven
-        run: mvn -B clean verify
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
 
-      - name: Publish JaCoCo coverage summary
-        if: always()
+      - name: Build, Test & Verify Bukkit and Sponge
+        run: ./gradlew clean check assemble --no-daemon
+
+      - name: Verify Java 21 Bytecode Across Both Universal JARs
         run: |
-          {
-            echo "### AntiSeedCracker CI Verification Summary"
-            echo ""
-            if [ -f target/site/jacoco/jacoco.csv ]; then
-              awk -F',' '
-                NR>1 {
-                  inst_missed+=$4; inst_cov+=$5
-                  br_missed+=$6;   br_cov+=$7
-                  line_missed+=$8; line_cov+=$9
-                }
-                END {
-                  inst_tot = inst_missed + inst_cov
-                  br_tot   = br_missed + br_cov
-                  line_tot = line_missed + line_cov
-                  printf "| Metric | Covered | Missed | Coverage |\n"
-                  printf "| :--- | ---: | ---: | ---: |\n"
-                  if (inst_tot > 0) printf "| Instructions | %d | %d | **%.2f%%** |\n", inst_cov, inst_missed, (inst_cov*100.0/inst_tot)
-                  if (br_tot > 0)   printf "| Branches | %d | %d | **%.2f%%** |\n", br_cov, br_missed, (br_cov*100.0/br_tot)
-                  if (line_tot > 0) printf "| Lines | %d | %d | **%.2f%%** |\n", line_cov, line_missed, (line_cov*100.0/line_tot)
-                }
-              ' target/site/jacoco/jacoco.csv
-            fi
-          } >> "$GITHUB_STEP_SUMMARY"
+          python3 - << 'EOF'
+          import glob, zipfile, struct
+          from pathlib import Path
 
-      - name: Upload shaded JAR
+          jars = sorted(glob.glob("bukkit/build/libs/AntiSeedCracker-*-Bukkit.jar")) + \
+                 sorted(glob.glob("sponge/build/libs/AntiSeedCracker-*-Sponge.jar"))
+          assert len(jars) == 2, f"Expected 2 universal JARs, found: {jars}"
+          for jar_path in jars:
+              jar = Path(jar_path)
+              with zipfile.ZipFile(jar) as z:
+                  for info in z.infolist():
+                      if info.filename.endswith(".class") and not info.filename.startswith("META-INF/versions/"):
+                          data = z.read(info.filename)
+                          if len(data) >= 8 and data[:4] == b"\xca\xfe\xba\xbe":
+                              major = struct.unpack(">H", data[6:8])[0]
+                              assert major <= 65, f"{jar.name}:{info.filename} has major={major} > 65"
+              print(f"Verified <= Java 21 bytecode: {jar.name}")
+          EOF
+
+      - name: Upload Universal Platform JARs
         uses: actions/upload-artifact@v7
         with:
           name: AntiSeedCracker-${{ github.sha }}
-          path: target/AntiSeedCracker-*.jar
+          path: |
+            bukkit/build/libs/AntiSeedCracker-*-Bukkit.jar
+            sponge/build/libs/AntiSeedCracker-*-Sponge.jar
           retention-days: 30

@@ -4,8 +4,8 @@
 
 | Version | Supported |
 | :--- | :--- |
-| 6.6.x | Yes |
-| < 6.6.0 | No (upgrade to 6.6.0) |
+| 6.7.x | Yes |
+| < 6.7.0 | No (upgrade to 6.7.0) |
 
 ## Reporting a Vulnerability
 

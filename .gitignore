@@ -1,3 +1,6 @@
+.gradle/
+build/
+**/build/
 target/
 *.class
 *.log
@@ -11,6 +14,8 @@ hs_err_pid*.log
 .DS_Store
 Thumbs.db
 dependency-reduced-pom.xml
-META-INF/
+/META-INF/
 .vscode/
 .claude/
+release_notes.md
+SHA256SUMS*.txt
